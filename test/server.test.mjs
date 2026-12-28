@@ -89,7 +89,7 @@ test('runs that prove nothing are refused and leave no trace', async (t) => {
   assert.equal((await inputs(lap.inputs.slice(0, -1))).status, 422, 'stops short of the finish');
   assert.equal((await inputs([...lap.inputs, 4])).status, 422, 'goes on after it');
   assert.equal((await inputs([])).status, 422);
-  assert.equal((await inputs(new Uint8Array(21_601).fill(4))).status, 422, 'over three minutes');
+  assert.equal((await inputs(new Uint8Array(36_001).fill(4))).status, 422, 'over five minutes');
   assert.equal((await inputs(new Uint8Array(40_000))).status, 413);
   for (const extra of [{ inputs: undefined }, { inputs: { a: 1 } }]) assert.equal((await server.submit(1, lap, 'A', extra)).status, 422);
   for (const player of [undefined, 7, 'short', id(1) + '0', id(1).replace('0', 'x')])

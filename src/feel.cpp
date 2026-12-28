@@ -5,11 +5,18 @@
 #include "car_model.h"
 #include "game.h"
 #include "maths.h"
+#include "scene.h"
 
 constexpr int GEARS = 6;
 constexpr double GEAR_TOPS[GEARS] = {0.21, 0.37, 0.54, 0.71, 0.87, 9};  // share of top speed
 
 double shareOfTopSpeed() { return clamp(speedOf(game.run.car) / game.tuning.topSpeed, 0, 1); }
+
+void Glide::follow(double goal, double haste, double seconds) {
+    const double away = at - goal, pull = speed + haste * away, left = std::exp(-haste * seconds);
+    at = goal + (away + pull * seconds) * left;
+    speed = (speed - haste * pull * seconds) * left;
+}
 
 void Feel::reset() {
     const double now = clock;
@@ -18,6 +25,7 @@ void Feel::reset() {
 }
 
 double Feel::revs() const {
+    if (!game.run.started) return idle;
     const double top = gear == GEARS ? 1 : GEAR_TOPS[gear - 1];
     const double low = gear == 1 ? 0 : GEAR_TOPS[gear - 2] * 0.6;
     return clamp((shareOfTopSpeed() - low) / (top - low), 0, 1);
@@ -26,6 +34,7 @@ double Feel::revs() const {
 void Feel::update(double seconds) {
     const double speed = speedOf(game.run.car), share = shareOfTopSpeed();
     clock += seconds;
+    poseCar(seconds);
 
     int now = gear;
     while (now < GEARS && share > GEAR_TOPS[now - 1]) now++;
@@ -43,9 +52,12 @@ void Feel::update(double seconds) {
     if (boosting && boost < 0.2) jolt = 1;
     boost += (boosting - boost) * (1 - std::exp((boosting ? -12 : -3.5) * seconds));
     jolt *= std::exp(-4 * seconds);
-    turbo += (game.run.car.turbo - turbo) * (1 - std::exp(-20 * seconds));
-    if (game.run.car.turbo > lastTurbo) fired = game.run.car.turbo;
-    lastTurbo = game.run.car.turbo;
+    const double pushing = boostOf(game.run.car, game.tuning);
+    turbo += (pushing - turbo) * (1 - std::exp(-20 * seconds));
+    if (pushing > lastTurbo) fired = std::fmax(game.run.car.turbo, game.run.car.launch);
+    lastTurbo = pushing;
+    const bool revving = !game.run.started && (game.input & THROTTLE);
+    idle += ((revving ? 0.8 + 0.08 * chance() : 0) - idle) * (1 - std::exp((revving ? -7 : -4) * seconds));
 
     // Nitrous shakes the picture, hardest as it lights. Beside the road there is a
     // faint rumble, never more than a row. Nothing else shakes it.
@@ -60,14 +72,27 @@ void Feel::update(double seconds) {
     moveCamera(seconds);
 }
 
+// A drift looks wilder than it drives: the car is drawn further round than it is, and
+// more so in a harder turn. The physics know nothing of this.
+void Feel::poseCar(double seconds) {
+    const Car& car = game.run.car;
+    const int way = car.side ? car.side : car.slideFor;
+    hang.follow(way * HANG_OUT * (0.4 + 0.6 * std::fabs(car.turning)), 11, seconds);
+    game.frame = frameOf(placeOnGround(game.car.pos, game.run.nearest), game.car.heading + hang.at);
+    // Any faster, and the spokes would seem to turn backwards.
+    roll = std::fmod(roll + std::fmin(speedOf(game.car) / WHEEL_RADIUS, 20) * seconds, 2 * PI);
+}
+
 // Tyre smoke when launching, drifting or leaving the road.
 void Feel::makePuffs(double seconds) {
     const Car& car = game.car;
     const double speed = speedOf(game.run.car), sideways = car.vel.z * std::cos(car.heading) - car.vel.x * std::sin(car.heading);
-    const bool launching = (game.input & THROTTLE) && !game.run.finished && speed > 0.8 && speed < 11;
-    const bool trail = car.side || (car.offRoad > 0.15 && speed > 5);
+    const Vector3 vel = {(float)car.vel.x, 0, (float)car.vel.z};
+    const double along = Vector3DotProduct(vel, game.frame.forward), aside = Vector3DotProduct(vel, game.frame.right);    // as it is drawn
+    const bool launching = (game.input & THROTTLE) && !game.run.finished && speed < 11;
+    const bool sliding = car.slideFor && car.slide < 1, trail = car.side || sliding || (car.offRoad > 0.15 && speed > 5);
     // Cornering with grip stays under 2 m/s sideways and a drift reaches about 7.
-    skid = clamp((std::fabs(sideways) - 2.5) / 4.5, launching ? 0.35 : 0, 1) * (1 - car.offRoad);
+    skid = clamp((std::fabs(sideways) - 2.5) / 4.5, sliding ? 0.6 : launching ? 0.35 : 0, 1) * (1 - car.offRoad);
     smokeClock += seconds;
     if (smokeClock > 0.045) {
         smokeClock = 0;
@@ -75,21 +100,25 @@ void Feel::makePuffs(double seconds) {
             for (const double side : {-WHEEL_SIDE, WHEEL_SIDE}) {
                 // At speed a puff is left behind in a moment, so in a trail it starts out grown.
                 const double life = 0.3 + chance() * 0.25, size = 0.4 + chance() * 0.3;
-                puffs.push_back({offset(car.pos, car.heading, AXLE_REAR - 0.35, side * (1 + chance() * 0.3)),
-                                 {car.vel.x * 0.35 + (chance() - 0.5) * 2, car.vel.z * 0.35 + (chance() - 0.5) * 2},
-                                 trail ? life * 0.3 : 0, life, size, car.turboSaved(game.tuning)});
+                const Vector3 pos = game.frame.at(AXLE_REAR - 0.35, side * (1 + chance() * 0.3), 0);
+                const Vector3 later = game.frame.at(AXLE_REAR - 0.35 + along * 0.35 + (chance() - 0.5) * 2, side + aside * 0.35 + (chance() - 0.5) * 2, 0.7);
+                puffs.push_back({pos, Vector3Subtract(later, pos),
+                                 trail ? life * 0.3 : 0, life, size, std::fmax(car.turboSaved(game.tuning), game.run.started ? 0 : game.run.startBoost())});
             }
     }
     for (Puff& puff : puffs) {
         puff.age += seconds;
-        puff.pos = {puff.pos.x + puff.vel.x * seconds, puff.pos.z + puff.vel.z * seconds};
+        puff.pos = Vector3Add(puff.pos, Vector3Scale(puff.vel, (float)seconds));
     }
     std::erase_if(puffs, [](const Puff& puff) { return puff.age >= puff.life; });
 }
 
 // Follows behind, swinging round a moment after the car does so that turning is
 // easy to see. Under power it falls back and the view widens, a little for the
-// engine, more for a mini turbo and much more for nitrous. The road must stay easy to read all the time.
+// engine and a lot for a boost, but it always glides there. When the car slides over
+// before a drift it stays where it is for a moment, which shows the slide. The road must
+// stay easy to read all the time, so on a hill it already tilts with the road some way
+// ahead.
 void Feel::moveCamera(double seconds) {
     const Car& car = game.car;
     View& view = game.view;
@@ -97,16 +126,32 @@ void Feel::moveCamera(double seconds) {
     double want = car.heading;
     if (speed > 5 && std::cos(car.heading) * car.vel.x + std::sin(car.heading) * car.vel.z > 0) {
         const double slip = std::atan2(car.vel.z, car.vel.x) - car.heading;
-        want += std::atan2(std::sin(slip), std::cos(slip)) * 0.5;
+        want += wrapAngle(slip) * 0.5;
     }
+    // Halfway between the slope here and the one from here to a little further on.
+    Place place = placeOnGround(car.pos, game.run.nearest);
+    const auto& line = game.track.line;
+    double along = 0;
+    size_t ahead = (size_t)game.run.nearest + 1;
+    while (ahead + 2 < line.size() && along < 26) along += std::hypot(line[ahead + 1].x - line[ahead].x, line[ahead + 1].z - line[ahead].z), ahead++;
+    const double further = along > 0 ? std::atan((game.track.height[ahead] - game.track.height[(size_t)game.run.nearest + 1]) / along) : 0;
+    const double tilt = 0.4 * place.pitch + 0.6 * further;
     heading = snap ? want : want + (heading - want) * std::exp(-9 * seconds);
+    pitch = snap ? tilt : tilt + (pitch - tilt) * std::exp(-8 * seconds);
+    const double wide = 60 + amount * (15 * fast * fast + 3 * std::fmax(push, 0) + 14 * turbo + boost * (6 + 8 * jolt));
+    const double far = CAMERA_BACK + amount * ((push > 0 ? 1.0 : 0.3) * push - 0.6 * fast + 2.2 * turbo + 1.4 * boost);
+    if (snap) width.at = wide, back.at = far;
+    width.follow(wide, 10, seconds);
+    back.follow(far, 10, seconds);
     snap = false;
-
-    const double width = 60 + amount * (15 * fast * fast + 3 * std::fmax(push, 0) + 4 * turbo + boost * (6 + 5 * jolt));
-    const double back = CAMERA_BACK + amount * ((push > 0 ? 1.0 : 0.3) * push - 0.6 * fast + 0.5 * turbo + boost);
-    view.focal = view.height / 2.0 / std::tan(width * DEG2RAD / 2);
+    view.focal = view.height / 2.0 / std::tan(width.at * DEG2RAD / 2);
     view.horizon = (int)std::lround(view.height * (0.32 + amount * 0.006 * push));
-    view.dir = {std::cos(heading), std::sin(heading)};
-    view.eye = offset(car.pos, heading, -back, 0);
-    view.eyeHeight = CAMERA_HEIGHT;     // high enough to see the road bend a long way off
+    view.pitch = place.pitch = pitch;
+    view.eye = frameOf(place, heading);
+    view.eye.pos = view.eye.at(-back.at, 0, CAMERA_HEIGHT);    // high enough to see the road bend a long way off
+    late = {late.x + car.slid.x - seen.x, late.z + car.slid.z - seen.z};
+    late = {late.x * std::exp(-5 * seconds), late.z * std::exp(-5 * seconds)};
+    seen = car.slid;
+    view.eye.pos.x -= (float)late.x, view.eye.pos.z -= (float)late.z;
+    view.eye.pos.y = std::fmax(view.eye.pos.y, (float)landUnder(view.eye.pos) + 2);
 }

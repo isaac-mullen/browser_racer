@@ -15,6 +15,7 @@ struct Game {
     bool calm = false;              // the player has asked for less motion
 
     Car car;                        // as drawn, somewhere between the last two ticks
+    Frame frame;                    // and how it stands in the world
     Feel feel;
     View view;
 };

@@ -30,8 +30,14 @@ body { margin: 0; overflow: hidden; background: #000; user-select: none; }
 #split.ahead { color: var(--good); }
 #split.behind { color: var(--bad); }
 #best { top: calc(8 * var(--px)); right: calc(8 * var(--px)); text-align: right; white-space: pre-line; }
+#message.start, .narrow #message.start { top: calc(24% + 80 * var(--px)); }
 #keys, #board, #best:not(:empty), #flash:not(:empty) { padding: calc(2 * var(--px)) calc(4 * var(--px)); background: rgb(17 17 51 / 80%); }
 #message { top: 17%; left: 0; right: 0; text-align: center; white-space: pre-line; line-height: 2; color: #fe6; }
+#count { top: 24%; left: 0; right: 0; text-align: center; font-size: calc(64 * var(--px)); line-height: 1; }
+#count.n3 { color: #f54; }
+#count.n2 { color: #fb4; }
+#count.n1 { color: #fe6; }
+#count.go { color: var(--good); }
 #keys { top: calc(8 * var(--px)); left: calc(8 * var(--px)); line-height: 1.75; }
 #keys span { letter-spacing: calc(3 * var(--px)); }
 #keys b { font-weight: normal; }
@@ -55,6 +61,9 @@ body { margin: 0; overflow: hidden; background: #000; user-select: none; }
 #flash { bottom: calc(48 * var(--px)); left: 50%; transform: translateX(-50%); }
 /* No room side by side, as in half a screen. */
 .narrow #best { top: calc(50 * var(--px)); }
+#kmh.yellow { color: #fe8; }
+#kmh.blue { color: #6cf; }
+#kmh.purple { color: #c8f; }
 .narrow #message { top: calc(32 * var(--px)); }
 .narrow #board { top: calc(66 * var(--px)); line-height: 1.5; }
 .narrow #keys { top: auto; bottom: calc(8 * var(--px)); line-height: 1.5; }
@@ -79,9 +88,15 @@ body { margin: 0; overflow: hidden; background: #000; user-select: none; }
 @keyframes blink { 60% { visibility: hidden; } }
 @media (prefers-reduced-motion: reduce) { .blink { animation: none; } }
 
-/* On the right, clear of the map. The best time makes room for it. */
+/* On the right, clear of the map and the nitrous bar. The best time makes room for it, and
+   the sliders scroll if there is no room for all of them. */
 body:has(#dev:not([hidden])) #best { right: auto; left: calc(8 * var(--px)); text-align: left; }
-#dev { position: fixed; top: 12px; right: 12px; width: 270px; padding: 12px 14px; border-radius: 8px; background: rgb(22 26 34 / 82%); font: 13px/1.4 system-ui, sans-serif; }
+#dev {
+  position: fixed; top: 12px; right: 12px; width: 270px; max-height: calc(100% - 24px - 37 * var(--px)); padding: 12px 14px;
+  display: flex; flex-direction: column;
+  border-radius: 8px; background: rgb(22 26 34 / 82%); font: 13px/1.4 system-ui, sans-serif;
+}
+#dev div { overflow-y: auto; scrollbar-width: thin; }
 #dev label { display: grid; grid-template-columns: 92px 1fr 42px; gap: 8px; align-items: center; }
 #dev input { width: 100%; margin: 0; }
 #dev select { grid-column: 2 / 4; }

@@ -4,7 +4,7 @@ import createGame from './game.js';
 import { $, flash, formatGap, formatTime, params, setHidden, show, storage } from './page.js';
 
 const TICKS_PER_SECOND = 120, TICK_MS = 1000 / TICKS_PER_SECOND;
-const LONGEST_RUN = 180 * TICKS_PER_SECOND;     // the server takes no longer ones
+const LONGEST_RUN = 300 * TICKS_PER_SECOND;     // the server takes no longer ones
 const LEFT = 1, RIGHT = 2, THROTTLE = 4, BRAKE = 8, DRIFT = 16, NITRO = 32;
 const KEYS = {
   ArrowLeft: LEFT, ArrowRight: RIGHT, ArrowUp: THROTTLE, ArrowDown: BRAKE,
@@ -13,6 +13,7 @@ const KEYS = {
 };
 const COMMANDS = ['KeyR', 'KeyT', 'KeyN', 'KeyM'];
 const LIGHTS = 14;          // on the nitrous bar, 8 game pixels wide as drawn in style.css
+const TURBOS = ['', 'yellow', 'blue', 'purple'];        // what the levels of a mini turbo look like
 const dev = params.has('dev');
 const sound = createSound();
 
@@ -70,7 +71,7 @@ function inputForTick() {
 
 let gauge;
 function showNitrous(share, burning) {
-  const lights = Math.ceil(share * LIGHTS), now = `${lights}${burning}`;      // the last light stays until it is all gone
+  const lights = Math.ceil(share * LIGHTS), now = `${lights}${burning}`;      // the last light stays until the tank is empty
   if (gauge === now) return;
   gauge = now;
   $('nitrous').className = burning ? 'burning' : lights ? '' : 'empty';
@@ -123,14 +124,20 @@ async function start() {
   $('hud').hidden = false;
 
   let best = board?.best;     // { timeMs, splits }
-  const pressed = new Uint8Array(LONGEST_RUN);    // what this run was driven with, tick by tick
+  const pressed = new Uint8Array(LONGEST_RUN);    // what this run was driven with, tick by tick, countdown and all
+  let length = 0;
+  let ready = false;          // nothing happens until the player first asks for it
   let nextTick = performance.now(), lastFrame = nextTick, splitUntil = 0;
+  let launch = 0;             // how good the start was: 0 to 1
+  let refilled = false;       // whether a turbo has just given back some nitrous
 
   const splits = () => Array.from({ length: game._game_gates_passed() }, (_, i) => game._game_split_ms(i));
 
   function restart() {
     if (board?.over) return location.reload();
     game._game_restart();
+    ready = true;
+    length = launch = 0;
     show('split', '');
     splitUntil = 0;
   }
@@ -140,9 +147,14 @@ async function start() {
   };
 
   function tick(now) {
-    const passed = game._game_gates_passed(), ticks = game._game_ticks(), input = inputForTick();
+    const passed = game._game_gates_passed(), input = inputForTick();
+    ready ||= !!(input & DRIFT);        // not the throttle, which has to wait for its moment in the countdown
+    if (!ready) return;
+    if (!game._game_finished()) pressed[length++] = input;
+    const nitrous = game._game_nitro();
     game._game_tick(input);
-    if (game._game_ticks() > ticks) pressed[ticks] = input;
+    refilled ||= game._game_nitro() > nitrous + 0.01;       // much more than time alone gives back in a tick
+    launch = Math.max(launch, game._game_launch());
     if (game._game_gates_passed() === passed) return;
     const finished = game._game_finished(), split = game._game_split_ms(passed);
     if (best) {
@@ -155,8 +167,8 @@ async function start() {
     if (!finished) return;
     const timeMs = game._game_time_ms();
     if (!best || timeMs < best.timeMs) best = { timeMs, splits: splits() };
-    if (ticks < LONGEST_RUN) board?.finish(timeMs, splits(), pressed.subarray(0, ticks + 1));
-    else if (board) flash('Runs over 3 minutes do not count');
+    if (length <= LONGEST_RUN) board?.finish(timeMs, splits(), pressed.subarray(0, length));
+    else if (board) flash('Runs over 5 minutes do not count');
   }
 
   function frame(now) {
@@ -178,23 +190,31 @@ async function start() {
     if (now > splitUntil) show('split', '');
     const finished = game._game_finished(), started = game._game_started();
     show('time', formatTime(finished ? game._game_time_ms() : game._game_ticks() * TICK_MS));
-    show('kmh', String(Math.round(game._game_speed() * 3.6)));
+    const turbo = game._game_turbo();
+    show('kmh', String(Math.round(game._game_speed() * 3.6)), turbo < 0.1 ? '' : TURBOS[game._game_turbo_level()]);
+    const seconds = Math.ceil(game._game_countdown()), justStarted = !!started && game._game_ticks() < 0.9 * TICKS_PER_SECOND;
+    const counting = ready && !started;
+    show('count', counting ? String(seconds) : justStarted ? 'GO!' : '', counting ? `n${seconds}` : 'go');
     const boosting = !!game._game_boosting();
     showNitrous(game._game_nitro(), boosting);
+    if (refilled && !calm.matches) $('supply').animate({ backgroundColor: ['#fff', '#3af', '#fff', '#3af'], easing: 'steps(1)' }, 450);
+    refilled = false;
     const driving = !!started && !finished;
-    board?.show(!driving);
-    show('best', (practice ? `Practice: ${track}\n` : '') + (best && (practice || driving) ? `Best ${formatTime(best.timeMs)}` : ''));
+    board?.show(!driving && !counting);
+    show('best', (practice ? `Practice: ${track}\n` : '') + (best && (practice || driving || counting) ? `Best ${formatTime(best.timeMs)}` : ''));
+    const missed = driving && !!game._game_missed_gate();
     show('message', !driving && board?.over ? 'A new track is up!\nPress R to race it'
       : finished ? 'Finish!\nPress R to go again'
-      : !started ? 'Press ↑ to start'
-      : game._game_missed_gate() ? 'Missed a checkpoint\nPress R to restart' : '', started ? '' : 'blink');
-    setHidden('keys', !!started || dev);
+      : !ready ? 'Press spacebar\nto start'
+      : justStarted && launch ? (launch > 0.95 ? 'Perfect start!' : 'Good start!')
+      : missed ? 'Missed a checkpoint\nGo back, or press R' : '', !ready || missed ? 'blink' : justStarted ? 'start' : '');
+    setHidden('keys', ready || dev);
 
     game._game_draw(1 - (nextTick - now) / TICK_MS, Math.min((now - lastFrame) / 1000, 0.1));
     lastFrame = now;
     sound.update({
-      revs: game._game_revs(), gear: game._game_gear(), throttle: !!game._game_throttle(), skid: game._game_skid(), turbo: game._game_turbo(),
-      boosting, driving,
+      revs: game._game_revs(), gear: game._game_gear(), throttle: !!game._game_throttle(), skid: game._game_skid(), turbo,
+      boosting, driving, count: counting ? seconds : justStarted ? 0 : -1,
     });
   }
   requestAnimationFrame(frame);
@@ -241,6 +261,8 @@ function showTuning(game, tracks = [], track) {
   choice.append('track', menu);
   if (tracks.length) form.append(choice);
   form.insertAdjacentHTML('beforeend', '<p>Handling: changes apply as you drive</p>');
+  const list = document.createElement('div'), buttons = document.createElement('footer');
+  form.append(list, buttons);
 
   for (let i = 0; i < game._game_tune_count(); i++) {
     const name = nameOf(i), usual = game._game_tuned(i);
@@ -260,7 +282,7 @@ function showTuning(game, tracks = [], track) {
     };
     slider.addEventListener('input', () => set(slider.valueAsNumber));
     row.append(name, slider, value);
-    form.append(row);
+    list.append(row);
     rows.push(() => set(usual));
     set(before[name] ?? usual);
   }
@@ -268,7 +290,7 @@ function showTuning(game, tracks = [], track) {
   const button = (label, action) => {
     const element = Object.assign(document.createElement('button'), { type: 'button', textContent: label });
     element.addEventListener('click', () => { action(element); element.blur(); });
-    form.append(element);
+    buttons.append(element);
   };
   button('Reset', () => rows.forEach((reset) => reset()));
   button('Copy changes', async (element) => {

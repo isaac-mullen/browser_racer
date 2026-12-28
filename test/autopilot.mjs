@@ -18,6 +18,7 @@ export async function newSim(trackText) {
   if (trackText !== undefined) {
     const error = sim.load(trackText);
     if (error) throw new Error(error);
+    sim._sim_go();
   }
   return sim;
 }
@@ -27,8 +28,10 @@ const wrap = (angle) => Math.atan2(Math.sin(angle), Math.cos(angle));
 // Returns { inputs, timeMs, ... }. timeMs is -1 if it gave up.
 // `pace` scales how much of the available cornering grip it dares to use, and
 // `drift` has it hold the drift key through every corner that needs slowing for.
-// `nitro` has it fire nitrous whenever the road is clear for a good way ahead.
-export function drive(sim, { pace = 0.9, drift = false, nitro = false, maxTicks = 180 * 120, onTick } = {}) {
+// `nitro` has it fire nitrous whenever the road is clear for a good way ahead. It lets go when
+// the tank is empty, as holding on would keep it empty, and starts again from a third.
+// `start` is how many seconds before the start it steps on the gas.
+export function drive(sim, { pace = 0.9, drift = false, nitro = false, start = 0, maxTicks = 300 * 120, onTick } = {}) {
   const line = Array.from({ length: sim._sim_line_count() }, (_, i) =>
     ({ x: sim._sim_line_x(i), z: sim._sim_line_z(i) }));
   const gap = line.map((p, i) => i ? Math.hypot(p.x - line[i - 1].x, p.z - line[i - 1].z) : 0);
@@ -46,11 +49,16 @@ export function drive(sim, { pace = 0.9, drift = false, nitro = false, maxTicks 
 
   sim._sim_reset();
   const inputs = [];
-  let near = 0, fastest = 0, offRoadTicks = 0;
+  for (let left; (left = sim._sim_countdown());) {
+    inputs.push(left <= start * 120 ? THROTTLE : 0);
+    sim._sim_step(inputs.at(-1));
+  }
+  let near = 0, fastest = 0, offRoadTicks = 0, burning = false;
   while (!sim._sim_finished() && inputs.length < maxTicks) {
     const x = sim._sim_x(), z = sim._sim_z(), speed = sim._sim_speed();
     const away = (i) => Math.hypot(line[i].x - x, line[i].z - z);
-    while (near + 1 < line.length && away(near + 1) < away(near)) near++;
+    near = sim._sim_segment();
+    if (away(near + 1) < away(near)) near++;
 
     let aim = near, ahead = 0;
     while (aim + 1 < line.length && ahead < 5 + speed * 0.22) ahead += gap[++aim];
@@ -64,8 +72,8 @@ export function drive(sim, { pace = 0.9, drift = false, nitro = false, maxTicks 
     if (error > 0.035) input |= RIGHT;
     if (error < -0.035) input |= LEFT;
     if (drift && Math.min(...safe.slice(near, near + 5)) < topSpeed) input |= DRIFT;
-    if (nitro && limit > speed + 25) input |= NITRO;
-    if (!inputs.length) input = THROTTLE;
+    burning = nitro && limit > speed + 25 && sim._sim_nitro_left() > (burning ? 0 : 1 / 3);
+    if (burning) input |= NITRO;
     sim._sim_step(input);
     inputs.push(input);
     fastest = Math.max(fastest, speed);
@@ -77,4 +85,33 @@ export function drive(sim, { pace = 0.9, drift = false, nitro = false, maxTicks 
     timeMs: sim._sim_finished() ? sim._sim_time_ms() : -1,
     topSpeed: fastest, offRoadTicks,
   };
+}
+
+// Looks for places where driving straight across the city from one part of the road
+// to a later one would beat following it, with no checkpoint in between to stop that.
+// Returns them as { from, to, gain }, in metres along the road and seconds.
+export function shortcuts(sim) {
+  const count = sim._sim_line_count() - 1, at = new Float64Array(count).fill(NaN);
+  let ticks = 0;
+  drive(sim, { drift: true, onTick() { at[sim._sim_segment()] = ++ticks / 120; } });
+  const heading = (i) => Math.atan2(sim._sim_line_z(i + 1) - sim._sim_line_z(i), sim._sim_line_x(i + 1) - sim._sim_line_x(i));
+  const ground = (i) => at[i] > 0 && sim._sim_rail(i) === 0;
+  const gates = Array.from({ length: sim._sim_gate_count() }, (_, i) => sim._sim_gate_segment(i));
+  const found = [];
+  let from = 1;
+  for (const gate of gates) {
+    for (let i = from; i < gate; i++) for (let j = i + 8; j <= gate && ground(i); j++) {
+      if (!ground(j)) continue;
+      const x = sim._sim_line_x(j) - sim._sim_line_x(i), z = sim._sim_line_z(j) - sim._sim_line_z(i);
+      const straight = Math.hypot(x, z), across = Math.atan2(z, x);
+      if (straight > (j - i) * 2 * 0.8) continue;     // that is just the road
+      // Beside the road the car drops from racing speed to about 30 m/s, and it takes
+      // some room to turn off and on again.
+      const metres = straight + 14 * (Math.abs(wrap(across - heading(i))) + Math.abs(wrap(heading(j) - across)));
+      const gain = at[j] - at[i] - (Math.min(metres, 40) / 40 + Math.max(metres - 40, 0) / 30);
+      if (gain > 0) found.push({ from: i * 2, to: j * 2, gain });
+    }
+    from = gate;
+  }
+  return found.sort((a, b) => b.gain - a.gain);
 }

@@ -9,11 +9,10 @@
 inline double clamp(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
 inline double speedOf(const Car& car) { return std::hypot(car.vel.x, car.vel.z); }
 
-// A spot some way forward and to the right of p, for something facing `heading`.
-inline Vec2 offset(Vec2 p, double heading, double forward, double right) {
-    const double x = std::cos(heading), z = std::sin(heading);
-    return {p.x + x * forward - z * right, p.z + z * forward + x * right};
-}
+// How hard a mini turbo or a good start pushes right now: 1 is as hard as a full turbo at first, or harder.
+inline double boostOf(const Car& car, const Tuning& t) { return clamp(std::fmax(car.turbo, car.launch * t.startPower / t.turboPower), 0, 1); }
+
+inline double wrapAngle(double angle) { return std::atan2(std::sin(angle), std::cos(angle)); }
 
 // Only for looks, so it need not repeat from run to run.
 inline double chance() {

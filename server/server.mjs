@@ -15,7 +15,7 @@ import { openScores } from './scores.mjs';
 
 const ROOT = new URL('../', import.meta.url);
 const DAY_MS = 24 * 60 * 60 * 1000;
-const MAX_BODY = 40_000;            // bytes: the longest allowed run takes 29,000
+const MAX_BODY = 52_000;            // bytes: the longest allowed run takes 48,200
 const RUNS_PER_MINUTE = 100;        // from one address, which may be a whole school
 const TYPES = {
   html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8',

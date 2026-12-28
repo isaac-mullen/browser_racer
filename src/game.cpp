@@ -19,6 +19,7 @@ static Car blend(const Car& a, const Car& b, double t) {
     c.vel = {mix(a.vel.x, b.vel.x), mix(a.vel.z, b.vel.z)};
     c.heading = mix(a.heading, b.heading);
     c.steer = mix(a.steer, b.steer);
+    c.slid = {mix(a.slid.x, b.slid.x), mix(a.slid.z, b.slid.z)};
     return c;
 }
 
@@ -84,7 +85,10 @@ EXPORT double game_revs() { return game.feel.revs(); }
 EXPORT double game_skid() { return game.feel.skid; }
 EXPORT int game_throttle() { return game.input & THROTTLE; }
 EXPORT double game_nitro() { return game.run.nitroLeft(game.tuning); }     // 1 is full
-EXPORT double game_turbo() { return game.run.car.turbo; }     // 0 when there is none
+EXPORT double game_turbo() { return boostOf(game.run.car, game.tuning); }     // from a drift or the start, 0 when there is none
+EXPORT int game_turbo_level() { return turboLevel(game.feel.fired, game.tuning); }     // of the latest one: 1 yellow, 2 blue, 3 purple
+EXPORT double game_launch() { return game.run.car.launch; }
+EXPORT double game_countdown() { return (double)game.run.countdown / TICKS_PER_SECOND; }     // seconds until the start
 EXPORT int game_boosting() { return game.run.car.boosting; }
 
 EXPORT int game_tune_count() { return (int)TUNING_FIELDS.size(); }

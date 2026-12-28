@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cmath>
+#include <initializer_list>
 
 #include "mesh.h"
 #include "raymath.h"
@@ -34,6 +35,26 @@ static void skin(MeshBuilder& m, const Slice* slices, int count) {
                 const Vector3 a = at(i, k), b = at(i, k + 1), c = at(i + 1, k + 1), d = at(i + 1, k);
                 m.face({a, b, c, d}, paint(a, b, c));
             }
+}
+
+// Something flat on the sides of a skin, given as spots along it and how high up they
+// are. A drift shows them well.
+struct Spot { float x, y; };
+static void onSides(MeshBuilder& m, const Slice* slices, std::initializer_list<Spot> spots, Color color, float lift = 0.02f) {
+    for (const float side : {-1.0f, 1.0f}) {
+        const auto at = [&](const Spot& p) {
+            const Slice* s = slices;
+            while (s[1].x < p.x) s++;
+            const auto wide = [&p](const Slice& slice) {
+                const size_t k = p.y > slice.edge[1].y ? 1 : 0;
+                const Vector2 a = slice.edge[k], b = slice.edge[k + 1];
+                return Lerp(a.x, b.x, Clamp((p.y - a.y) / (b.y - a.y), 0, 1));
+            };
+            return Vector3{p.x, p.y, side * (Lerp(wide(s[0]), wide(s[1]), (p.x - s[0].x) / (s[1].x - s[0].x)) + lift)};
+        };
+        const Spot* p = spots.begin();
+        for (size_t i = 2; i < spots.size(); i++) m.face({at(p[0]), at(p[i - 1]), at(p[i])}, color);
+    }
 }
 
 // Closes one end of the skin.
@@ -100,9 +121,7 @@ void CarModel::build() {
     strip(m, {-0.55f, 1.16f, 0.10f, 1.15f}, 0, 1, 0.45f, 0.46f, CARBON);
     strip(m, screen, 0.05f, 0.96f, 0.47f, 0.54f, GLASS_SHINE);
     for (const float side : {-1.0f, 1.0f}) {
-        m.face({{-1.05f, 0.90f, side * 0.695f}, {-0.50f, 1.09f, side * 0.60f}, {0.08f, 1.08f, side * 0.61f}, {0.66f, 0.80f, side * 0.68f}, {0.0f, 0.82f, side * 0.72f}, {-0.6f, 0.88f, side * 0.72f}}, GLASS);
-        // Air intake in front of the rear wheel, skirt and mirror.
-        m.face({{-0.92f, 0.44f, side * 1.005f}, {-0.98f, 0.76f, side * 0.985f}, {-0.45f, 0.66f, side * 0.935f}, {-0.36f, 0.50f, side * 0.955f}}, SHADE);
+        // Skirt and mirror.
         box(m, {-0.98f, 0.14f, side > 0 ? 0.80f : -0.97f}, {0.98f, 0.26f, side > 0 ? 0.97f : -0.80f}, CARBON, CARBON, CARBON);
         box(m, {0.50f, 0.84f, side > 0 ? 0.84f : -1.06f}, {0.66f, 0.95f, side > 0 ? 1.06f : -0.84f}, PAINT[5], PAINT[3], PAINT[2]);
         // The dark of each wheel arch.
@@ -116,6 +135,17 @@ void CarModel::build() {
         // Bonnet vents.
         m.face({{1.22f, 0.71f, side * 0.18f}, {1.22f, 0.72f, side * 0.46f}, {1.52f, 0.67f, side * 0.40f}, {1.52f, 0.66f, side * 0.18f}}, SHADE);
     }
+
+    // The doors: glass with the sky in it, a seam around them, a handle, and the air
+    // intake behind.
+    onSides(m, cabin, {{-1.10f, 0.91f}, {-0.55f, 0.89f}, {-0.55f, 1.09f}}, GLASS, 0.03f);
+    onSides(m, cabin, {{-0.55f, 0.89f}, {0.10f, 0.83f}, {0.10f, 1.08f}, {-0.55f, 1.09f}}, GLASS, 0.03f);
+    onSides(m, cabin, {{0.10f, 0.83f}, {0.78f, 0.79f}, {0.10f, 1.08f}}, GLASS, 0.03f);
+    onSides(m, cabin, {{-0.36f, 0.88f}, {-0.16f, 0.87f}, {0.06f, 1.07f}, {-0.14f, 1.08f}}, GLASS_SHINE, 0.035f);
+    onSides(m, hull, {{0.62f, 0.28f}, {0.68f, 0.28f}, {0.68f, 0.72f}, {0.62f, 0.72f}}, SHADE);
+    onSides(m, hull, {{-0.26f, 0.28f}, {-0.20f, 0.28f}, {-0.30f, 0.70f}, {-0.36f, 0.70f}}, SHADE);
+    onSides(m, hull, {{-0.22f, 0.60f}, {-0.04f, 0.59f}, {-0.04f, 0.63f}, {-0.22f, 0.64f}}, PAINT[5]);
+    onSides(m, hull, {{-0.92f, 0.42f}, {-0.40f, 0.48f}, {-0.48f, 0.66f}, {-0.98f, 0.76f}}, SHADE);
 
     // The tail, which is what the player looks at all day.
     onTail(m, -0.90f, 0.90f, 0.58f, 0.78f, SHADE);
@@ -134,8 +164,10 @@ void CarModel::build() {
     box(m, {-2.32f, 1.04f, -0.92f}, {-2.02f, 1.08f, 0.92f}, PAINT[5], PAINT[1], PAINT[2]);
     m.upload(body);
 
-    // A thin light bar with a brighter block at each end.
+    // A thin light bar with a brighter block at each end, and the headlights.
     MeshBuilder lit, braking;
+    for (MeshBuilder* lights : {&lit, &braking})
+        onSides(*lights, hull, {{1.92f, 0.46f}, {2.24f, 0.36f}, {2.24f, 0.41f}, {1.92f, 0.56f}}, rgb(0xDEF));
     onTail(lit, -0.86f, 0.86f, 0.67f, 0.71f, rgb(0xC12), 0.02f);
     onTail(braking, -0.86f, 0.86f, 0.65f, 0.73f, rgb(0xF45), 0.03f);
     for (const float side : {-1.0f, 1.0f}) {
@@ -161,7 +193,8 @@ void CarModel::build() {
         w.face({rim(a, WHEEL_RADIUS, -HALF), rim(b, WHEEL_RADIUS, -HALF), rim(b, WHEEL_RADIUS, HALF), rim(a, WHEEL_RADIUS, HALF)}, i % 2 ? rgb(0x223) : rgb(0x334));
         for (const float z : {-HALF, HALF}) {
             w.face({rim(a, WHEEL_RADIUS, z), rim(b, WHEEL_RADIUS, z), {0, 0, z}}, rgb(0x223));
-            w.face({rim(a, 0.25f, z * 1.06f), rim(b, 0.25f, z * 1.06f), {0, 0, z * 1.06f}}, i % 3 ? rgb(0x334) : rgb(0xCCD));
+            w.face({rim(a, 0.27f, z * 1.05f), rim(b, 0.27f, z * 1.05f), {0, 0, z * 1.05f}}, rgb(0x889));
+            w.face({rim(a, 0.22f, z * 1.1f), rim(b, 0.22f, z * 1.1f), {0, 0, z * 1.1f}}, i % 3 ? rgb(0x334) : rgb(0xCCD));
         }
     }
     w.upload(wheel);

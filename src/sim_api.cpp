@@ -6,7 +6,7 @@
 
 #define EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
 
-constexpr int MAX_RUN_TICKS = 180 * TICKS_PER_SECOND;   // three minutes
+constexpr int MAX_RUN_TICKS = 300 * TICKS_PER_SECOND;   // five minutes, with the countdown
 
 static Track track;
 static Tuning tuning;
@@ -36,20 +36,30 @@ EXPORT int sim_replay(int count) {
 
 // Step by step, for the tests.
 EXPORT void sim_reset() { run.reset(track); }
+EXPORT void sim_go() { run.reset(track), run.countdown = 0, run.started = true; }     // skips the countdown
 EXPORT void sim_step(int input) { run.step(track, tuning, (uint8_t)input); }
 EXPORT void sim_place(double x, double z, double heading, double speed) {
     run.car.pos = {x, z};
     run.car.heading = heading;
     run.car.vel = {std::cos(heading) * speed, std::sin(heading) * speed};
+    run.nearest = 0;
 }
+// Stops the car where it is and has it face another way.
+EXPORT void sim_turn(double heading) { run.car.heading = heading, run.car.vel = {}; }
 EXPORT double sim_x() { return run.car.pos.x; }
 EXPORT double sim_z() { return run.car.pos.z; }
 EXPORT double sim_heading() { return run.car.heading; }
 EXPORT double sim_speed() { return std::hypot(run.car.vel.x, run.car.vel.z); }
+EXPORT double sim_height() { return track.place(run.car.pos, run.nearest).y; }
+EXPORT double sim_pitch() { return track.place(run.car.pos, run.nearest).pitch; }
+EXPORT double sim_beside() { return track.beside(run.car.pos, run.nearest); }
+EXPORT int sim_segment() { return run.nearest; }
 EXPORT double sim_off_road() { return run.car.offRoad; }
 EXPORT int sim_drifting() { return run.car.side; }
 EXPORT double sim_turbo_saved() { return run.car.turboSaved(tuning); }
 EXPORT double sim_turbo() { return run.car.turbo; }
+EXPORT double sim_launch() { return run.car.launch; }
+EXPORT int sim_countdown() { return run.countdown; }
 EXPORT double sim_nitro_left() { return run.nitroLeft(tuning); }
 EXPORT int sim_boosting() { return run.car.boosting; }
 EXPORT int sim_ticks() { return run.ticks; }
@@ -63,6 +73,11 @@ EXPORT double sim_half_width() { return track.halfWidth; }
 EXPORT int sim_line_count() { return (int)track.line.size(); }
 EXPORT double sim_line_x(int i) { return track.line[i].x; }
 EXPORT double sim_line_z(int i) { return track.line[i].z; }
+EXPORT double sim_line_height(int i) { return track.height[i]; }
+EXPORT double sim_rail(int i) { return track.rail[i]; }
+EXPORT int sim_bridge(int i) { return track.bridge[i]; }
+EXPORT int sim_gate_segment(int i) { return track.gates[i].segment; }
+EXPORT double sim_gate_reach(int i) { return track.gates[i].halfWidth; }
 EXPORT int sim_gate_count() { return (int)track.gates.size(); }
 EXPORT double sim_gate_x(int i) { return track.gates[i].centre.x; }
 EXPORT double sim_gate_z(int i) { return track.gates[i].centre.z; }

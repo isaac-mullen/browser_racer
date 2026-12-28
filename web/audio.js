@@ -5,7 +5,7 @@ import { flash, storage } from './page.js';
 
 const BEAT_ENTERS = 4 * BAR;     // seconds into the music, after four quiet bars
 const MODES = ['Sound on', 'Music off', 'Sound off'];
-export const LEVELS = { music: 0.36, engine: 0.045, tyres: 0.32, nitrous: 0.18, turbo: 0.2 };
+export const LEVELS = { music: 0.36, engine: 0.045, tyres: 0.32, nitrous: 0.135, turbo: 0.13, lights: 0.16 };
 
 const mix = (from, to, share) => from + (to - from) * share;
 const connect = (...nodes) => nodes.reduce((from, to) => from.connect(to));
@@ -74,49 +74,114 @@ export function tyres(context, { noise }, out) {
   };
 }
 
-// A soft thump, then rushing air and a note that climbs while it burns.
-export function nitrous(context, { noise }, out) {
-  const air = new BiquadFilterNode(context, { type: 'bandpass', frequency: 300, Q: 0.6 });
-  const level = new GainNode(context, { gain: 0 });
-  connect(playLoop(context, noise), air, new BiquadFilterNode(context, { type: 'lowpass', frequency: 1600, Q: 0.5 }), level, out);
-  const note = playTone(context, { type: 'triangle', frequency: 110 });
-  connect(note, new GainNode(context, { gain: 0.12 }), level);
+// The voice of both boosts is a plasma jet. On either side a deep tone is bent up and
+// down by another, far too fast to follow, which gives it an electric growl. A whine
+// sits on top, and air rushes around them. Then all of it meets itself again a few
+// thousandths of a second later. As that gap closes, a sweep runs up through the sound
+// like a ship going to warp, and as it opens the sweep comes back down.
+function plasma(context, { noise }, out, { growl, air, whine }) {
+  const pitch = new ConstantSourceNode(context, { offset: 40 }), bite = new GainNode(context, { gain: 1 });
+  const times = (ratio, param) => connect(pitch, new GainNode(context, { gain: ratio }), param);
+  pitch.start();
+  pitch.connect(bite);
+  const level = new GainNode(context, { gain: 0 }), flutter = new GainNode(context, { gain: 0.8 });
+  connect(flutter, new BiquadFilterNode(context, { type: 'highpass', frequency: 50, Q: 0.5 }), new BiquadFilterNode(context, { type: 'lowpass', frequency: 2300, Q: 0.4 }), level, out);
+  for (const frequency of [19, 31]) connect(playTone(context, { frequency }), new GainNode(context, { gain: 0.1 }), flutter.gain);
 
-  function thump(now) {
-    const drum = new OscillatorNode(context, { frequency: 120 }), fall = new GainNode(context, { gain: 1.2 });
-    connect(drum, fall, out);
-    drum.frequency.setTargetAtTime(42, now, 0.05);
-    fall.gain.setTargetAtTime(0, now, 0.09);
-    drum.start(now);
-    drum.stop(now + 0.6);
-  }
-
-  let last = false, quietSince = -1;
-  return ({ boosting }, now) => {
-    if (boosting && !last && now - quietSince > 0.4) thump(now);
-    if (last && !boosting) quietSince = now;
-    last = boosting;
-    level.gain.setTargetAtTime(boosting ? 1 : 0, now, boosting ? 0.07 : 0.2);
-    air.frequency.setTargetAtTime(boosting ? 1000 : 300, now, boosting ? 0.45 : 0.3);
-    note.frequency.setTargetAtTime(boosting ? 330 : 110, now, boosting ? 0.6 : 0.4);
+  const rush = new BiquadFilterNode(context, { type: 'bandpass', frequency: 400, Q: 0.5 }), wind = new GainNode(context, { gain: air });
+  connect(playLoop(context, noise), rush, wind);
+  const high = playTone(context, { frequency: 0 }), thin = new GainNode(context, { gain: whine });
+  times(10, high.frequency);
+  high.connect(thin);
+  const gaps = [-1, 1].map((side) => {
+    const tone = playTone(context, { frequency: 0 }), bender = playTone(context, { frequency: 0 }), depth = new GainNode(context, { gain: 0 });
+    times(1 + 0.003 * side, tone.frequency);
+    times(1 - 0.007 * side, bender.frequency);
+    bite.connect(depth.gain);
+    connect(bender, depth, tone.frequency);
+    const all = new GainNode(context), later = new DelayNode(context, { delayTime: 0.008, maxDelayTime: 0.02 }), pan = new StereoPannerNode(context, { pan: 0.8 * side });
+    connect(tone, new GainNode(context, { gain: growl }), all);
+    wind.connect(all);
+    thin.connect(all);
+    connect(all, pan, flutter);
+    connect(all, later, pan);
+    return later.delayTime;
+  });
+  return {
+    pitch: pitch.offset, bite: bite.gain, rush: rush.frequency, level: level.gain,
+    gap(seconds, now, time) { gaps.forEach((gap, i) => gap.setTargetAtTime(seconds * (1 + 0.3 * i), now, time)); },
   };
 }
 
-// A soft puff of air with a note that hops up, louder and higher after a long drift.
-export function turbo(context, { noise }, out) {
-  const air = new BiquadFilterNode(context, { type: 'bandpass', frequency: 500, Q: 0.6 }), level = new GainNode(context, { gain: 0 });
-  connect(playLoop(context, noise), air, new BiquadFilterNode(context, { type: 'lowpass', frequency: 1800, Q: 0.5 }), level, out);
-  const note = playTone(context, { type: 'triangle', frequency: 220 });
-  connect(note, new GainNode(context, { gain: 0.25 }), level);
-  let last = 0;
-  return ({ turbo: push }, now) => {
-    if (push > last) {
-      note.frequency.setValueAtTime(220, now);
-      note.frequency.setTargetAtTime(330 + 220 * push, now, 0.06);
+// Nitrous jumps to warp with a boom, roars for as long as it burns and winds down again.
+export function nitrous(context, sounds, out) {
+  const jet = plasma(context, sounds, out, { growl: 0.5, air: 0.85, whine: 0.07 });
+
+  function boom(now) {
+    const drum = new OscillatorNode(context, { frequency: 150 }), fall = new GainNode(context, { gain: 1.2 });
+    connect(drum, fall, out);
+    drum.frequency.setTargetAtTime(36, now, 0.07);
+    fall.gain.setTargetAtTime(0, now + 0.05, 0.12);
+    drum.start(now);
+    drum.stop(now + 1);
+  }
+
+  let last = false, since = -9;
+  return ({ boosting }, now) => {
+    if (boosting !== last) {
+      if (boosting && now - since > 0.4) {
+        boom(now);
+        jet.pitch.setValueAtTime(30, now);
+        jet.bite.setValueAtTime(8, now);
+      }
+      since = now;
     }
-    level.gain.setTargetAtTime(push ** 0.6, now, push > last ? 0.03 : 0.08);
-    air.frequency.setTargetAtTime(mix(500, 1100, push), now, 0.05);
+    last = boosting;
+    const age = now - since;
+    jet.level.setTargetAtTime(boosting ? 1 : 0, now, boosting ? 0.04 : 0.2);
+    jet.pitch.setTargetAtTime(boosting ? 125 + 16 * age : 30, now, boosting ? 0.15 : 0.22);
+    jet.bite.setTargetAtTime(boosting ? 2.6 : 1, now, boosting ? 0.3 : 0.15);
+    jet.rush.setTargetAtTime(boosting ? 1300 : 250, now, 0.2);
+    // Shut within a moment, and then it rolls on slowly.
+    jet.gap(!boosting ? 0.009 : age < 0.3 ? 0.0005 : 0.0021 - 0.0015 * Math.cos((age - 0.3) * 2.6), now, boosting ? 0.1 : 0.25);
+  };
+}
+
+// A mini turbo is a smaller shot of the same, lighter and gone sooner: a zap up, and
+// then it sinks as the push dies away. There is more of it after a long drift.
+export function turbo(context, sounds, out) {
+  const jet = plasma(context, sounds, out, { growl: 0.42, air: 0.8, whine: 0.07 });
+  let last = 0, since = -9, strength = 0;
+  return ({ turbo: push }, now) => {
+    if (push > last + 0.02) {
+      since = now;
+      strength = push;
+      jet.pitch.setValueAtTime(60, now);
+      jet.bite.setValueAtTime(6, now);
+    }
     last = push;
+    const zap = now - since < 0.12;
+    jet.level.setTargetAtTime(push ** 0.55, now, zap ? 0.02 : 0.07);
+    jet.pitch.setTargetAtTime(zap ? 210 + 110 * strength : 70 + 140 * push, now, zap ? 0.05 : 0.14);
+    jet.bite.setTargetAtTime(1.2 + 1.6 * push, now, 0.1);
+    jet.rush.setTargetAtTime(mix(400, 1500, push), now, 0.06);
+    jet.gap(zap ? 0.0005 : mix(0.006, 0.0008, push), now, 0.05);
+  };
+}
+
+// Three short notes and a long, higher one to go.
+export function lights(context, _, out) {
+  const note = playTone(context, { type: 'triangle', frequency: 440 }), level = new GainNode(context, { gain: 0 });
+  connect(note, new BiquadFilterNode(context, { type: 'lowpass', frequency: 2400 }), level, out);
+  let last = -1;
+  return ({ count }, now) => {
+    if (count !== last && count >= 0) {
+      note.frequency.setValueAtTime(count ? 440 : 880, now);
+      level.gain.cancelScheduledValues(now);
+      level.gain.setTargetAtTime(1, now, 0.005);
+      level.gain.setTargetAtTime(0, now + (count ? 0.12 : 0.4), count ? 0.05 : 0.15);
+    }
+    last = count;
   };
 }
 
@@ -128,7 +193,7 @@ export function music(context, { music: buffer }, out) {
   return ({ driving }, now) => tone.frequency.setTargetAtTime(driving ? 11000 : 600, now, driving ? 0.15 : 0.3);
 }
 
-const CAR = { engine, tyres, nitrous, turbo };
+const CAR = { engine, tyres, nitrous, turbo, lights };
 
 export function createSound() {
   let mode = storage.get('sound').mode ?? 0;

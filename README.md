@@ -36,6 +36,13 @@ width 14
 170 0
 194.2 3.0 cp
 205.8 6.6
+scenery forest
+260 24 4 bridge
+330 47 12.5 bridge cp
+400 70 4 bridge
+520 110
+train 330 -200 1
+train 330 300 1
 ```
 
 `width` is the width of the road, 6 to 40 metres. Every other line is a point on its
@@ -43,9 +50,24 @@ centre line, in metres: x, then z, which grows to the right of someone looking a
 x. The road curves smoothly through all of them, from the start at the first point to
 the finish at the last. `cp` marks a checkpoint.
 
-`npm test` drives every track. It fails if one takes less than 20 or more than 75
-seconds, or if two parts of the road touch. The date picks the track of the day, going
-through the files in alphabetical order.
+A third number is the height of the road there, and the ground rises and falls with it.
+Height is only for show: the car handles the same everywhere. Where one point after
+another says `bridge`, the road stands on pillars instead and can cross over other
+parts of itself. Bridges get guard rails, so nobody falls off.
+
+`scenery` says what the city looks like from the next point on: `city`, `forest` or
+`plaza`. Lines with `train` or `river` draw a train line or a river from point to point:
+x, z, and the height of the rails or the water. An empty line or a comment ends one, so
+that another can begin. Nothing checks these for you: keep rivers under bridges, and
+trains 8 metres above the road or 8.5 below it.
+
+Every bridge needs a checkpoint. In a hairpin the checkpoint belongs at the tightest
+spot, or it can be cut short.
+
+`npm test` drives every track. It fails if one takes less than one minute or more than
+two, if two parts of the road touch without a bridge and 8.5 metres of height between
+them, or if driving straight across the city would be quicker than the road. The date
+picks the track of the day, going through the files in alphabetical order.
 
 ## How it fits together
 

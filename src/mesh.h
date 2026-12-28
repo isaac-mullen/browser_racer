@@ -8,13 +8,14 @@
 #include "raylib.h"
 
 class MeshBuilder {
-    std::vector<Vector3> points;
+    std::vector<Vector3> points, normals;
     std::vector<Vector2> coords;
     std::vector<Color> colors;
 
 public:
-    void vertex(Vector3 point, Color color, Vector2 coord = {0, 0}) {
+    void vertex(Vector3 point, Color color, Vector2 coord = {0, 0}, Vector3 normal = {0, 1, 0}) {
         points.push_back(point);
+        normals.push_back(normal);
         coords.push_back(coord);
         colors.push_back(color);
     }
@@ -38,6 +39,7 @@ public:
             std::memcpy(to, from.data(), bytes);
         };
         give(mesh.vertices, points);
+        give(mesh.normals, normals);
         give(mesh.texcoords, coords);
         give(mesh.colors, colors);
         UploadMesh(&mesh, false);
