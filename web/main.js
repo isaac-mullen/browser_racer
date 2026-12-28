@@ -1,0 +1,285 @@
+import { createSound } from './audio.js';
+import { openBoard } from './board.js';
+import createGame from './game.js';
+import { $, flash, formatGap, formatTime, params, setHidden, show, storage } from './page.js';
+
+const TICKS_PER_SECOND = 120, TICK_MS = 1000 / TICKS_PER_SECOND;
+const LONGEST_RUN = 180 * TICKS_PER_SECOND;     // the server takes no longer ones
+const LEFT = 1, RIGHT = 2, THROTTLE = 4, BRAKE = 8, DRIFT = 16, NITRO = 32;
+const KEYS = {
+  ArrowLeft: LEFT, ArrowRight: RIGHT, ArrowUp: THROTTLE, ArrowDown: BRAKE,
+  KeyA: LEFT, KeyD: RIGHT, KeyW: THROTTLE, KeyS: BRAKE,
+  Space: DRIFT, ShiftLeft: NITRO,
+};
+const COMMANDS = ['KeyR', 'KeyT', 'KeyN', 'KeyM'];
+const LIGHTS = 14;          // on the nitrous bar, 8 game pixels wide as drawn in style.css
+const dev = params.has('dev');
+const sound = createSound();
+
+// ------------------------------------------------------------------------ keys
+
+// Key presses wait here with the moment they happened, and each tick takes the
+// ones that belong to it. That way a quick tap counts for as long as it was
+// really held, whatever the frame rate.
+const waiting = [];
+const held = [];        // key codes, oldest first
+let tapped = 0;         // pressed since the last tick, even if already let go
+
+function onKey(event) {
+  // This runs before the game library's own listener, which would otherwise
+  // swallow Backspace and Tab for the whole page.
+  event.stopImmediatePropagation();
+  sound.wake();
+  const down = event.type === 'keydown';
+  if (event.target instanceof Element && event.target.matches('input:not([type=range])')) {
+    if ((event.key === 'Enter' || event.key === 'Escape') && !event.isComposing) event.target.blur();
+    if (down) return;       // a key let go still counts: it may have been held since before
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (!KEYS[event.code] && !COMMANDS.includes(event.code)) return;
+  event.preventDefault();
+  if (!event.repeat) waiting.push({ code: event.code, down, at: event.timeStamp });
+}
+addEventListener('keydown', onKey, true);
+addEventListener('keyup', onKey, true);
+addEventListener('blur', () => { waiting.length = held.length = 0; });
+
+function applyKey({ code, down }) {
+  const index = held.indexOf(code);
+  if (index >= 0) held.splice(index, 1);
+  if (down) {
+    held.push(code);
+    tapped |= KEYS[code];
+  }
+}
+
+function inputForTick() {
+  let input = tapped;
+  for (const code of held) input |= KEYS[code];
+  tapped = 0;
+  // With both directions down, the latest press wins. Fingers overlap when
+  // changing direction, and the car should answer straight away.
+  if ((input & LEFT) && (input & RIGHT)) {
+    const latest = held.findLast((code) => KEYS[code] & (LEFT | RIGHT));
+    if (latest) input &= ~(LEFT | RIGHT) | KEYS[latest];
+  }
+  return input;
+}
+
+// ------------------------------------------------------------------------ page
+
+let gauge;
+function showNitrous(share, burning) {
+  const lights = Math.ceil(share * LIGHTS), now = `${lights}${burning}`;      // the last light stays until it is all gone
+  if (gauge === now) return;
+  gauge = now;
+  $('nitrous').className = burning ? 'burning' : lights ? '' : 'empty';
+  $('supply').style.width = `calc(${lights * 8} * var(--px))`;
+}
+
+function fail(message) {
+  $('problem').textContent = message;
+  $('problem').hidden = false;
+}
+
+async function get(path) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  return response;
+}
+
+// ------------------------------------------------------------------------ game
+
+async function start() {
+  const canvas = $('canvas');
+  const game = await createGame({ canvas });
+  const resize = (apply) => {
+    const ratio = Math.min(devicePixelRatio, 2);
+    const pixel = apply(Math.round(innerWidth * ratio), Math.round(innerHeight * ratio)) / ratio;
+    // The page draws on the same pixel grid as the game, unless the window is so
+    // small that nothing would fit.
+    const px = Math.min(pixel, innerWidth / 320, innerHeight / 300);
+    document.documentElement.style.setProperty('--px', `${px}px`);
+    $('hud').className = innerWidth / px < 630 ? 'narrow' : '';
+  };
+  resize((width, height) => { game._game_init(width, height); return game._game_resize(width, height); });
+  addEventListener('resize', () => resize(game._game_resize));
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  game._game_calm(calm.matches);
+  calm.addEventListener('change', () => game._game_calm(calm.matches));
+  // The game library cancels clicks on the canvas, so typing would never lose focus.
+  canvas.addEventListener('pointerdown', () => document.activeElement?.blur());
+
+  const today = await (await get('/api/today')).json();
+  const track = params.get('track') ?? today.track;
+  const trackText = await (await get(`/tracks/${encodeURIComponent(track)}.txt`)).text();
+  const error = game.cwrap('game_load', 'string', ['string'])(trackText);
+  if (error) throw new Error(`Track ${track}: ${error}`);
+  // Times only count on today's track with the usual handling.
+  const practice = dev || params.has('track');
+  const board = practice ? null : openBoard(today);
+  if (dev) showTuning(game, today.tracks, track);
+  const nextTheme = dressUp(game, today.day);
+  $('hud').hidden = false;
+
+  let best = board?.best;     // { timeMs, splits }
+  const pressed = new Uint8Array(LONGEST_RUN);    // what this run was driven with, tick by tick
+  let nextTick = performance.now(), lastFrame = nextTick, splitUntil = 0;
+
+  const splits = () => Array.from({ length: game._game_gates_passed() }, (_, i) => game._game_split_ms(i));
+
+  function restart() {
+    if (board?.over) return location.reload();
+    game._game_restart();
+    show('split', '');
+    splitUntil = 0;
+  }
+
+  const commands = {
+    KeyR: restart, KeyT: nextTheme, KeyM: sound.next, KeyN: () => { if (!$('board').hidden) board.rename(); },
+  };
+
+  function tick(now) {
+    const passed = game._game_gates_passed(), ticks = game._game_ticks(), input = inputForTick();
+    game._game_tick(input);
+    if (game._game_ticks() > ticks) pressed[ticks] = input;
+    if (game._game_gates_passed() === passed) return;
+    const finished = game._game_finished(), split = game._game_split_ms(passed);
+    if (best) {
+      const gap = split - best.splits[passed];
+      show('split', formatGap(gap), gap < 0 ? 'ahead' : 'behind');
+    } else {
+      show('split', finished ? '' : formatTime(split));
+    }
+    splitUntil = finished ? Infinity : now + 2000;
+    if (!finished) return;
+    const timeMs = game._game_time_ms();
+    if (!best || timeMs < best.timeMs) best = { timeMs, splits: splits() };
+    if (ticks < LONGEST_RUN) board?.finish(timeMs, splits(), pressed.subarray(0, ticks + 1));
+    else if (board) flash('Runs over 3 minutes do not count');
+  }
+
+  function frame(now) {
+    requestAnimationFrame(frame);
+    // After a long gap, such as a hidden tab, carry on from here instead of
+    // racing through the missed time.
+    if (now - nextTick > 250) nextTick = now;
+
+    while (nextTick <= now) {
+      while (waiting.length && waiting[0].at <= nextTick) {
+        const key = waiting.shift();
+        if (KEYS[key.code]) applyKey(key);
+        else if (key.down) commands[key.code]();
+      }
+      tick(nextTick);
+      nextTick += TICK_MS;
+    }
+
+    if (now > splitUntil) show('split', '');
+    const finished = game._game_finished(), started = game._game_started();
+    show('time', formatTime(finished ? game._game_time_ms() : game._game_ticks() * TICK_MS));
+    show('kmh', String(Math.round(game._game_speed() * 3.6)));
+    const boosting = !!game._game_boosting();
+    showNitrous(game._game_nitro(), boosting);
+    const driving = !!started && !finished;
+    board?.show(!driving);
+    show('best', (practice ? `Practice: ${track}\n` : '') + (best && (practice || driving) ? `Best ${formatTime(best.timeMs)}` : ''));
+    show('message', !driving && board?.over ? 'A new track is up!\nPress R to race it'
+      : finished ? 'Finish!\nPress R to go again'
+      : !started ? 'Press ↑ to start'
+      : game._game_missed_gate() ? 'Missed a checkpoint\nPress R to restart' : '', started ? '' : 'blink');
+    setHidden('keys', !!started || dev);
+
+    game._game_draw(1 - (nextTick - now) / TICK_MS, Math.min((now - lastFrame) / 1000, 0.1));
+    lastFrame = now;
+    sound.update({
+      revs: game._game_revs(), gear: game._game_gear(), throttle: !!game._game_throttle(), skid: game._game_skid(), turbo: game._game_turbo(),
+      boosting, driving,
+    });
+  }
+  requestAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------------- theme
+
+// The date picks how the world looks. Another choice lasts until the day ends,
+// and ?theme=ember shows a certain one. Returns a function that moves to the next.
+function dressUp(game, day) {
+  const nameOf = game.cwrap('game_theme_name', 'string', ['number']);
+  const names = Array.from({ length: game._game_theme_count() }, (_, i) => nameOf(i));
+  const find = (name) => names.findIndex((known) => known.toLowerCase() === name?.toLowerCase());
+  const chosen = storage.get('theme');
+  let theme = find(params.get('theme'));
+  if (theme < 0 && chosen.day === day) theme = find(chosen.name);
+  if (theme < 0) {
+    // One step a day and one more each round, so a track comes back looking different.
+    const days = Date.parse(day) / 864e5;
+    theme = (days + Math.floor(days / names.length)) % names.length;
+  }
+  game._game_theme(theme);
+
+  return () => {
+    theme = (theme + 1) % names.length;
+    game._game_theme(theme);
+    storage.set('theme', { day, name: names[theme] });
+    flash(names[theme]);
+  };
+}
+
+// --------------------------------------------------------------------- ?dev=1
+
+// A choice of tracks, and live sliders for every handling value, remembered
+// between visits. A server in production does not tell which tracks there are.
+function showTuning(game, tracks = [], track) {
+  const form = $('dev'), rows = [];
+  const before = storage.get('tuning'), saved = {};
+  const nameOf = game.cwrap('game_tune_name', 'string', ['number']);
+
+  const menu = document.createElement('select'), choice = document.createElement('label');
+  menu.append(...tracks.map((name) => new Option(name, name, false, name === track)));
+  menu.addEventListener('change', () => { params.set('track', menu.value); location.search = params; });
+  choice.append('track', menu);
+  if (tracks.length) form.append(choice);
+  form.insertAdjacentHTML('beforeend', '<p>Handling: changes apply as you drive</p>');
+
+  for (let i = 0; i < game._game_tune_count(); i++) {
+    const name = nameOf(i), usual = game._game_tuned(i);
+    const row = document.createElement('label'), value = document.createElement('output');
+    const slider = Object.assign(document.createElement('input'), {
+      type: 'range', min: game._game_tune_min(i), max: game._game_tune_max(i), step: 'any',
+    });
+    const set = (number) => {
+      number = Number(number.toPrecision(3));
+      game._game_tune(i, number);
+      slider.value = number;
+      value.textContent = number;
+      row.classList.toggle('changed', number !== usual);
+      if (number === usual) delete saved[name];
+      else saved[name] = number;
+      storage.set('tuning', saved);
+    };
+    slider.addEventListener('input', () => set(slider.valueAsNumber));
+    row.append(name, slider, value);
+    form.append(row);
+    rows.push(() => set(usual));
+    set(before[name] ?? usual);
+  }
+
+  const button = (label, action) => {
+    const element = Object.assign(document.createElement('button'), { type: 'button', textContent: label });
+    element.addEventListener('click', () => { action(element); element.blur(); });
+    form.append(element);
+  };
+  button('Reset', () => rows.forEach((reset) => reset()));
+  button('Copy changes', async (element) => {
+    await navigator.clipboard.writeText(JSON.stringify(saved, null, 2));
+    element.textContent = 'Copied';
+    setTimeout(() => { element.textContent = 'Copy changes'; }, 1000);
+  });
+  form.hidden = false;
+}
+
+start().catch((error) => {
+  console.error(error);
+  fail('The game could not start. ' + error.message);
+});

@@ -1,0 +1,21 @@
+// The game in progress, shared by the files that show it.
+#pragma once
+
+#include "feel.h"
+#include "sim.h"
+#include "theme.h"
+#include "view.h"
+
+struct Game {
+    Track track;
+    Tuning tuning;
+    Run run;
+    uint8_t input = 0;              // the latest
+    const Theme* theme = nullptr;
+    bool calm = false;              // the player has asked for less motion
+
+    Car car;                        // as drawn, somewhere between the last two ticks
+    Feel feel;
+    View view;
+};
+extern Game game;

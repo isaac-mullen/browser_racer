@@ -1,0 +1,12 @@
+# Fetched by setup.sh
+third_party/
+
+# Built by build.sh
+build/
+web/game.js
+web/game.wasm
+
+# Leaderboard database
+data/
+
+node_modules/

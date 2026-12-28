@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Daily Race</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="canvas" tabindex="-1"></canvas>
+
+  <div id="hud" hidden>
+    <div id="clock"><output id="time">0.000</output><output id="split"></output></div>
+    <div id="best"></div>
+    <div id="message"></div>
+    <div id="keys"><span>↑↓←→</span>/ WASD drive<br>Space drift<b> + turbo</b><br>L Shift nitrous<br>R restart<br>T theme<br>M sound</div>
+    <div id="board" hidden>
+      <div id="race"></div>
+      <table><tbody id="rows"></tbody></table>
+      <div id="standing"></div>
+      <label>N name <input id="name" maxlength="16" autocomplete="off" spellcheck="false"></label>
+      <div id="next"></div>
+    </div>
+    <div id="speed"><output id="kmh">0</output><span>km/h</span></div>
+    <div id="nitrous"><div id="tank"><div id="supply"></div></div>Nitrous</div>
+    <div id="flash"></div>
+  </div>
+
+  <form id="dev" hidden></form>
+  <div id="problem" role="alert" hidden></div>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>
