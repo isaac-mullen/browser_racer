@@ -1,12 +1,13 @@
-# Fetched by setup.sh
+# Fetched by setup.sh and npm
 third_party/
+node_modules/
 
-# Built by build.sh
+# Built by build.sh, pack.mjs and wrangler
 build/
+dist/
 web/game.js
 web/game.wasm
+.wrangler/
 
 # Leaderboard database
 data/
-
-node_modules/

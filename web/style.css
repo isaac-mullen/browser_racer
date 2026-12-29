@@ -105,4 +105,5 @@ body:has(#dev:not([hidden])) #best { right: auto; left: calc(8 * var(--px)); tex
 #dev p { margin: 0 0 8px; }
 #dev button { margin: 10px 8px 0 0; padding: 4px 10px; }
 
-#problem { position: fixed; inset: 0; display: grid; place-content: center; padding: 24px; background: #161a22; font: 18px/1.5 system-ui, sans-serif; text-align: center; }
+#loading, #problem { position: fixed; inset: 0; display: grid; place-content: center; padding: 24px; background: #101; font: 18px/1.5 system-ui, sans-serif; text-align: center; }
+#loading { font: 16px/1.5 'Press Start 2P', monospace; text-transform: uppercase; }

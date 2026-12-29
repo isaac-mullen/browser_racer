@@ -2,10 +2,12 @@
 export const $ = (id) => document.getElementById(id);
 export const params = new URLSearchParams(location.search);
 
-// Some browsers are set to refuse storage. The game then simply forgets.
+// Some browsers are set to refuse storage. The game then simply forgets. The same
+// storage may serve other games too, hence the prefix.
+const own = (key) => 'daily-race.' + key;
 export const storage = {
-  get(key) { try { return JSON.parse(localStorage.getItem(key)) ?? {}; } catch { return {}; } },
-  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* refused */ } },
+  get(key) { try { return JSON.parse(localStorage.getItem(own(key))) ?? {}; } catch { return {}; } },
+  set(key, value) { try { localStorage.setItem(own(key), JSON.stringify(value)); } catch { /* refused */ } },
 };
 
 export const formatTime = (ms) => {

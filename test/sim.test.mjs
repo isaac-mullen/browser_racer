@@ -3,9 +3,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { BRAKE, DRIFT, drive, LEFT, newSim, NITRO, RIGHT, shortcuts, THROTTLE } from './autopilot.mjs';
 
-const tracksDir = new URL('../tracks/', import.meta.url);
-const tracks = readdirSync(tracksDir).filter((f) => f.endsWith('.txt'))
-  .map((file) => ({ file, text: readFileSync(new URL(file, tracksDir), 'utf8') }));
+// The official tracks, and the ones for practice.
+const tracks = ['../tracks/', 'tracks/'].flatMap((folder) => readdirSync(new URL(folder, import.meta.url)).filter((file) => file.endsWith('.txt'))
+  .map((file) => ({ file, text: readFileSync(new URL(folder + file, import.meta.url), 'utf8') })));
 
 const STRAIGHT = 'width 12\n0 0\n400 0\n';
 const WITH_CHECKPOINT = 'width 12\n0 0\n100 0 cp\n200 0\n';

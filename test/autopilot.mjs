@@ -1,11 +1,11 @@
 // Drives the simulation with the same on/off keys a player has. The tests use it
 // to prove a track can be finished, and the track generator can do the same.
-import createSim from '../build/sim.mjs';
+import { openSim } from '../server/files.mjs';
 
 export const LEFT = 1, RIGHT = 2, THROTTLE = 4, BRAKE = 8, DRIFT = 16, NITRO = 32;
 
 export async function newSim(trackText) {
-  const sim = await createSim();
+  const sim = await openSim();
   sim.load = sim.cwrap('sim_load', 'string', ['string']);
   sim.replay = (inputs) => {
     sim.HEAPU8.set(inputs, sim._sim_inputs());

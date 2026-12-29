@@ -2,9 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <!-- Nothing but the game's own files may run, whatever a player manages to put in a name. pack.mjs adds the leaderboard's address. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Daily Race</title>
-  <link rel="icon" href="data:,">
+  <meta name="description" content="A neon city, one race a day, and everyone on the same track. How fast are you?">
+  <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -28,6 +31,7 @@
     <div id="flash"></div>
   </div>
 
+  <div id="loading">Loading</div>
   <form id="dev" hidden></form>
   <div id="problem" role="alert" hidden></div>
 

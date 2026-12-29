@@ -2,6 +2,7 @@ import { createSound } from './audio.js';
 import { openBoard } from './board.js';
 import createGame from './game.js';
 import { $, flash, formatGap, formatTime, params, setHidden, show, storage } from './page.js';
+import { raceAt } from './today.js';
 
 const TICKS_PER_SECOND = 120, TICK_MS = 1000 / TICKS_PER_SECOND;
 const LONGEST_RUN = 300 * TICKS_PER_SECOND;     // the server takes no longer ones
@@ -14,7 +15,7 @@ const KEYS = {
 const COMMANDS = ['KeyR', 'KeyT', 'KeyN', 'KeyM'];
 const LIGHTS = 14;          // on the nitrous bar, 8 game pixels wide as drawn in style.css
 const TURBOS = ['', 'yellow', 'blue', 'purple'];        // what the levels of a mini turbo look like
-const dev = params.has('dev');
+const touch = matchMedia('(hover: none) and (pointer: coarse)');        // a phone or a tablet
 const sound = createSound();
 
 // ------------------------------------------------------------------------ keys
@@ -44,6 +45,9 @@ function onKey(event) {
 addEventListener('keydown', onKey, true);
 addEventListener('keyup', onKey, true);
 addEventListener('blur', () => { waiting.length = held.length = 0; });
+// Inside another page, as on itch.io, keys only come here once the game has the focus.
+addEventListener('pointerdown', () => focus());
+focus();
 
 function applyKey({ code, down }) {
   const index = held.indexOf(code);
@@ -78,22 +82,30 @@ function showNitrous(share, burning) {
   $('supply').style.width = `calc(${lights * 8} * var(--px))`;
 }
 
-function fail(message) {
-  $('problem').textContent = message;
-  $('problem').hidden = false;
-}
-
 async function get(path) {
-  const response = await fetch(path);
+  const response = await fetch(new URL(path, import.meta.url));
   if (!response.ok) throw new Error(`${path}: ${response.status}`);
   return response;
 }
 
 // ------------------------------------------------------------------------ game
 
+// What to drive. Only the server on your own computer lists tracks for practice, which
+// ?track= and ?dev=1 then open. Times made there do not count.
+async function findRace() {
+  const about = await (await get('race.json')).json();
+  const dev = !!about.practice && params.has('dev'), practice = !!about.practice && (dev || params.has('track'));
+  const board = practice ? null : await openBoard(about);
+  const { day, track: { name } } = board ?? raceAt(Date.now(), about.tracks);
+  const track = practice && params.get('track') || name;
+  const trackText = await (await get(`tracks/${encodeURIComponent(track)}.txt`)).text();
+  return { dev, practice, board, day, track, trackText, tracks: about.practice };
+}
+
 async function start() {
   const canvas = $('canvas');
-  const game = await createGame({ canvas });
+  if (!document.createElement('canvas').getContext('webgl')) throw new Error('It needs WebGL, which this browser has turned off.');
+  const [game, { dev, practice, board, day, track, trackText, tracks }] = await Promise.all([createGame({ canvas }), findRace()]);
   const resize = (apply) => {
     const ratio = Math.min(devicePixelRatio, 2);
     const pixel = apply(Math.round(innerWidth * ratio), Math.round(innerHeight * ratio)) / ratio;
@@ -111,16 +123,11 @@ async function start() {
   // The game library cancels clicks on the canvas, so typing would never lose focus.
   canvas.addEventListener('pointerdown', () => document.activeElement?.blur());
 
-  const today = await (await get('/api/today')).json();
-  const track = params.get('track') ?? today.track;
-  const trackText = await (await get(`/tracks/${encodeURIComponent(track)}.txt`)).text();
   const error = game.cwrap('game_load', 'string', ['string'])(trackText);
   if (error) throw new Error(`Track ${track}: ${error}`);
-  // Times only count on today's track with the usual handling.
-  const practice = dev || params.has('track');
-  const board = practice ? null : openBoard(today);
-  if (dev) showTuning(game, today.tracks, track);
-  const nextTheme = dressUp(game, today.day);
+  if (dev) showTuning(game, tracks, track);
+  const nextTheme = dressUp(game, day);
+  $('loading').hidden = true;
   $('hud').hidden = false;
 
   let best = board?.best;     // { timeMs, splits }
@@ -203,11 +210,11 @@ async function start() {
     board?.show(!driving && !counting);
     show('best', (practice ? `Practice: ${track}\n` : '') + (best && (practice || driving || counting) ? `Best ${formatTime(best.timeMs)}` : ''));
     const missed = driving && !!game._game_missed_gate();
-    show('message', !driving && board?.over ? 'A new track is up!\nPress R to race it'
+    show('message', !driving && board?.over ? 'A new race is up!\nPress R to join it'
       : finished ? 'Finish!\nPress R to go again'
-      : !ready ? 'Press spacebar\nto start'
+      : !ready ? (touch.matches ? 'You need a keyboard:\nplease use a computer' : document.hasFocus() ? 'Press spacebar\nto start' : 'Click here\nto play')
       : justStarted && launch ? (launch > 0.95 ? 'Perfect start!' : 'Good start!')
-      : missed ? 'Missed a checkpoint\nGo back, or press R' : '', !ready || missed ? 'blink' : justStarted ? 'start' : '');
+      : missed ? 'Missed a checkpoint\nGo back, or press R' : '', (!ready && !touch.matches) || missed ? 'blink' : justStarted ? 'start' : '');
     setHidden('keys', ready || dev);
 
     game._game_draw(1 - (nextTick - now) / TICK_MS, Math.min((now - lastFrame) / 1000, 0.1));
@@ -227,7 +234,7 @@ async function start() {
 function dressUp(game, day) {
   const nameOf = game.cwrap('game_theme_name', 'string', ['number']);
   const names = Array.from({ length: game._game_theme_count() }, (_, i) => nameOf(i));
-  const find = (name) => names.findIndex((known) => known.toLowerCase() === name?.toLowerCase());
+  const find = (name) => names.findIndex((known) => known.toLowerCase() === String(name).toLowerCase());
   const chosen = storage.get('theme');
   let theme = find(params.get('theme'));
   if (theme < 0 && chosen.day === day) theme = find(chosen.name);
@@ -249,8 +256,8 @@ function dressUp(game, day) {
 // --------------------------------------------------------------------- ?dev=1
 
 // A choice of tracks, and live sliders for every handling value, remembered
-// between visits. A server in production does not tell which tracks there are.
-function showTuning(game, tracks = [], track) {
+// between visits.
+function showTuning(game, tracks, track) {
   const form = $('dev'), rows = [];
   const before = storage.get('tuning'), saved = {};
   const nameOf = game.cwrap('game_tune_name', 'string', ['number']);
@@ -259,10 +266,9 @@ function showTuning(game, tracks = [], track) {
   menu.append(...tracks.map((name) => new Option(name, name, false, name === track)));
   menu.addEventListener('change', () => { params.set('track', menu.value); location.search = params; });
   choice.append('track', menu);
-  if (tracks.length) form.append(choice);
-  form.insertAdjacentHTML('beforeend', '<p>Handling: changes apply as you drive</p>');
+  const hint = Object.assign(document.createElement('p'), { textContent: 'Handling: changes apply as you drive' });
   const list = document.createElement('div'), buttons = document.createElement('footer');
-  form.append(list, buttons);
+  form.append(choice, hint, list, buttons);
 
   for (let i = 0; i < game._game_tune_count(); i++) {
     const name = nameOf(i), usual = game._game_tuned(i);
@@ -303,5 +309,7 @@ function showTuning(game, tracks = [], track) {
 
 start().catch((error) => {
   console.error(error);
-  fail('The game could not start. ' + error.message);
+  $('loading').hidden = true;
+  $('problem').textContent = 'The game could not start. ' + error.message;
+  $('problem').hidden = false;
 });

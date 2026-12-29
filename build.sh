@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the game for the browser and the bare simulation for the server.
+# Builds the game for the browser and the bare simulation for the leaderboard, which
+# runs on Cloudflare as well as in Node and brings its own way of loading it.
 # Usage: ./build.sh [sim|game]   (both by default)
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -16,7 +17,7 @@ MODULE=(-sMODULARIZE -sEXPORT_ES6 -sALLOW_MEMORY_GROWTH)
 "$EMXX" "${FLAGS[@]}" -c src/sim.cpp -o build/sim.o
 
 sim() {
-  "$EMXX" "${FLAGS[@]}" src/sim_api.cpp build/sim.o "${MODULE[@]}" -sENVIRONMENT=node \
+  "$EMXX" "${FLAGS[@]}" src/sim_api.cpp build/sim.o "${MODULE[@]}" -sENVIRONMENT=web \
     -sEXPORTED_RUNTIME_METHODS=cwrap,HEAPU8 -o build/sim.mjs
 }
 game() {

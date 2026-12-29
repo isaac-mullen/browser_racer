@@ -1,9 +1,9 @@
 # Daily Race
 
-A small daily time trial for the browser. Everyone races the same track, the best
-time counts, and at 00:00 UTC the leaderboard empties and a new track comes up.
+A small daily time trial for the browser. Everyone races the same track, the best time
+counts, and at 00:00 UTC the leaderboard empties and a new race begins.
 
-## Run it
+## Run it on your computer
 
 ```sh
 ./setup.sh      # once: fetches the compiler and raylib, about 1.6 GB
@@ -12,22 +12,111 @@ npm start       # then open http://localhost:8080
 npm test
 ```
 
-This needs Node 24 or newer, git, curl and python3.
+This needs Node 24 or newer (`nvm use` picks one), git, curl and python3.
 
 After changing `web/`, reload the page. After changing a track, the physics or the
 server, or adding a file, restart the server.
 
-## Try things out
+Two things only work on your own computer. Times made with them never count:
 
 - `?dev=1` shows a track menu and live sliders for the handling. To keep new values,
   copy them into `Tuning` in `src/sim.h` and rebuild.
-- `?track=fast` loads a certain track and `?theme=ember` a certain look.
+- `?track=fast` loads a certain track.
 
-Runs made with `dev` or `track` are practice and never reach the leaderboard.
+`?theme=ember` shows a certain look, and works everywhere.
+
+## Put it online
+
+The page is nothing but files, so GitHub Pages and itch.io can both serve it. They cannot
+store times, so the leaderboard runs on Cloudflare, on its free plan.
+
+**The first time** you need two things:
+
+1. A free account at [dash.cloudflare.com/sign-up](https://dash.cloudflare.com/sign-up).
+   It asks for no card. Confirm your email address with the link they send.
+2. The GitHub command line tool, logged in: `gh auth login`.
+
+**Then, and after every change:**
+
+```sh
+./publish.sh
+```
+
+It builds and tests everything, puts the leaderboard on Cloudflare and waits until it
+answers, packs both builds, asks once more, and puts the page on GitHub Pages:
+<https://isaac-mullen.github.io/browser_racer/>. The first time it also opens the browser
+so that you can log in to Cloudflare. Your login stays on your computer and is never part
+of what goes online.
+
+The leaderboard's address is brand new then, and it can take up to half an hour until your
+computer finds it. The script waits for that. If it stops for any reason, just run it again:
+that is always safe.
+
+Cloudflare may ask for a `workers.dev` name, or make one from your email address. It
+becomes part of the leaderboard's address, which everyone can see. To change it, open
+*Workers & Pages* in the Cloudflare dashboard, select *Change* next to *Your subdomain*,
+and run `./publish.sh` again.
+
+### itch.io
+
+`./publish.sh` also leaves `dist/daily-race-itch.zip` behind. It is the same game and
+shares the leaderboard with the one on GitHub, but itch.io adds a script of its own, which
+this build allows. On itch.io, create a new project with these settings:
+
+| Setting | Choice |
+|---|---|
+| Kind of project | HTML |
+| Uploads | `dist/daily-race-itch.zip`, with *This file will be played in the browser* ticked |
+| Embed options | *Embed in page*, 1280 × 720, with *Fullscreen button* ticked |
+| Mobile friendly | off, as the game needs a keyboard |
+| Cover image | `promo/cover.png` |
+
+After a change to a track, the physics or the leaderboard, upload the new file as well.
+Until then the version on itch.io can be played, but says that there is a new one.
+
+### Look after the leaderboard
+
+Names are free text, so have a look at the board now and then. To remove one, open
+*Durable Objects* in the Cloudflare dashboard, select the one of *daily-race*, then *Data
+Studio*, and enter the name `race`. Delete the row from the table `scores`. The game
+follows within a minute, and at 00:00 UTC everything goes anyway.
+
+Another address for the page, such as a domain of your own, has to be added to `PAGES` in
+`wrangler.jsonc` and as `homepage` in `package.json`.
+
+`node server/check.mjs https://daily-race.NAME.workers.dev` tells whether the leaderboard
+is up and runs the same version as your files. To take it off the web, run
+`npx wrangler delete`. In the repository's settings on GitHub, *Pages* does the same for
+the page.
+
+## How it is protected
+
+- **Times cannot be claimed.** The page sends the keys that were pressed, and the
+  leaderboard drives the run again with the same compiled physics. The time it gets is the
+  one that counts.
+- **Nothing a player types can run.** Names are only ever shown as text, and the page
+  refuses every script that is not its own, or itch.io's in the build for there.
+- **The leaderboard only answers the game's own pages**, checks everything it is sent,
+  takes no more than 52 kB at a time and 100 requests a minute from one address.
+- **There are no secrets in here**, and nothing to log in to in the game.
+- **It keeps very little:** a nickname, a random id and the best time, until the end of the
+  day. Addresses are only counted in memory, for a minute. The game sets no cookies.
+
+What it cannot do:
+
+- It cannot tell a person from a program that presses the keys perfectly.
+- Names are not reserved, so two players can use the same one.
+- On itch.io all games share one storage in the browser, so another game there could read
+  a player's random id and race under that name.
+- The free plan answers 100,000 requests a day, and a lap takes one or two. If someone
+  uses them up on purpose, the leaderboard is away until 00:00 UTC. It never costs money
+  and the game goes on without it.
 
 ## Tracks
 
-Each file in `tracks/` is one track:
+Each file in `tracks/` is one track, and the date goes through them in alphabetical
+order. With one track, every day is a new race on it. The files in `test/tracks/` are only
+for practice on your own computer.
 
 ```
 # Lines like this are comments.
@@ -66,8 +155,11 @@ spot, or it can be cut short.
 
 `npm test` drives every track. It fails if one takes less than one minute or more than
 two, if two parts of the road touch without a bridge and 8.5 metres of height between
-them, or if driving straight across the city would be quicker than the road. The date
-picks the track of the day, going through the files in alphabetical order.
+them, or if driving straight across the city would be quicker than the road.
+
+A new or changed track, and changed physics, start an empty board. So does a new file in
+`tracks/` if it changes which track is up today. The best moment to publish one is right
+after 00:00 UTC.
 
 ## How it fits together
 
@@ -77,72 +169,13 @@ picks the track of the day, going through the files in alphabetical order.
 | Drawing, camera, themes | the rest of `src/`, with pictures in `art/` |
 | Page, keys, results panel | `web/main.js`, `web/board.js` |
 | Music and car sounds, all generated | `web/music.js`, `web/audio.js` |
-| Web server and leaderboard rules | `server/server.mjs` |
-| Leaderboard storage | `server/scores.mjs` |
+| Which race is on | `web/today.js` |
+| Leaderboard rules and storage | `server/race.mjs`, `server/scores.mjs` |
+| The leaderboard on Cloudflare | `server/worker.mjs`, `wrangler.jsonc` |
+| The game and leaderboard on your computer | `server/server.mjs` |
+| The two builds for the web | `pack.mjs` |
 
-The browser sends the keys that were pressed, not a time. The server drives the run
-again with the same compiled physics and stores the time it gets, so nobody can simply
-claim one. It cannot tell a person from a program that presses the keys perfectly.
-
-The leaderboard is one SQLite table in one file, with one row per player: a nickname, a
-random id and the best time. The first visit of a new day deletes the old rows. If the
-track or the physics change during a day, a new board starts for that day.
-
-## Launch it
-
-The game needs one machine that is always on and keeps its disk, such as a small
-rented server. Hosts that only serve files, or that start a fresh copy for every visit,
-do not work, because the leaderboard is a file on the disk. Run one copy, not several.
-
-1. Run `./build.sh`, then copy `server/`, `web/`, `tracks/`, `build/` and `package.json`
-   to `/opt/race` on the machine. All it needs there is Node 24 or newer. The version a
-   Linux system installs by itself is often older, so check with `node --version`.
-   Install it for the whole system: a copy made by nvm sits in someone's home folder,
-   where the service below cannot run it.
-2. Save this as `/etc/systemd/system/race.service`, with the path that `which node`
-   gives, then run `systemctl enable --now race`:
-
-   ```ini
-   [Unit]
-   Description=Daily Race
-   After=network.target
-
-   [Service]
-   WorkingDirectory=/opt/race
-   ExecStart=/usr/bin/node server/server.mjs
-   Environment=NODE_ENV=production DATABASE=/var/lib/race/scores.db
-   StateDirectory=race
-   DynamicUser=yes
-   Restart=always
-
-   [Install]
-   WantedBy=multi-user.target
-   ```
-
-3. Put a web server with HTTPS in front. With [Caddy](https://caddyserver.com), this is
-   the whole configuration:
-
-   ```
-   race.example.com {
-       reverse_proxy 127.0.0.1:8080
-   }
-   ```
-
-To update, copy the files again and run `systemctl restart race`. Scores stay.
-
-| Setting | Meaning | Otherwise |
-|---|---|---|
-| `NODE_ENV=production` | only today's track can be downloaded | all tracks can |
-| `DATABASE` | the leaderboard's file; keep it outside the game's folder | `data/scores.db` |
-| `PORT`, `HOST` | where to listen; `HOST=0.0.0.0` lets other machines connect directly | `127.0.0.1:8080` |
-
-`/api/today` answers as long as everything works, which makes it a good address for an
-uptime check.
-
-Names are free text, so someone should look at the board now and then. This removes one
-while the game runs. It uses the database from the steps above and has to run as root:
-
-```sh
-node -e "new (require('node:sqlite').DatabaseSync)('/var/lib/race/scores.db')
-  .prepare('DELETE FROM scores WHERE name = ?').run('Bad name')"
-```
+The leaderboard is one SQLite table with one row per player and race. On your computer it
+is the file `data/scores.db`. On Cloudflare it belongs to a Durable Object, a tiny server
+with a disk of its own, which keeps it through restarts and updates. `npm test` runs the
+same checks on both, the second in Cloudflare's own engine once `npm ci` has fetched it.

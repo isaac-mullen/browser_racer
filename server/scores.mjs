@@ -1,55 +1,58 @@
-// The leaderboard's storage: one SQLite table in one file, holding each player's
-// best time in each race. A race is one day's track, so every day starts with an
-// empty board and the rows of earlier days are deleted.
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-
+// The leaderboard's storage: one SQLite table that holds each player's best time in
+// each race. A race is one day's track, so every day starts with an empty board and the
+// rows of earlier days are deleted.
+//
+// The board of the running race is kept in memory too, as Cloudflare counts every row
+// that is read. It is read again every minute, so a row that you delete by hand is soon
+// gone from the game as well.
 const TOP = 10;     // how many places the board shows
+const REREAD_MS = 60_000;
 
-export function openScores(file) {
-  mkdirSync(dirname(file), { recursive: true });
-  // If something else is using the file, such as you taking a look, wait for it.
-  const db = new DatabaseSync(file, { timeout: 3000 });
-  // A write-ahead log keeps the file in good order through a crash or power cut.
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = NORMAL;
+const byTime = (a, b) => a.timeMs - b.timeMs || a.setAt - b.setAt || (a.player < b.player ? -1 : 1);
+// Player ids stay in here: anyone who knew one could race under that name.
+const visible = ({ name, timeMs }) => ({ name, timeMs });
+
+// `sql` runs one statement with the values for its question marks, and returns the rows.
+export function openScores(sql) {
+  sql(`
     CREATE TABLE IF NOT EXISTS scores (
-      race    TEXT    NOT NULL,     -- begins with the date, see today() in server.mjs
+      race    TEXT    NOT NULL,     -- begins with the date, see web/today.js
       player  TEXT    NOT NULL,     -- random id that only this player's browser knows
       name    TEXT    NOT NULL,
       time_ms INTEGER NOT NULL,
       set_at  INTEGER NOT NULL,     -- decides ties: whoever got there first
       PRIMARY KEY (race, player)
-    ) STRICT, WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS by_time ON scores (race, time_ms, set_at, player);
-  `);
+    ) STRICT, WITHOUT ROWID`);
+  let race, rows, readAt;
 
-  // A slower time still updates the name, which is how players rename themselves.
-  const save = db.prepare(`
-    INSERT INTO scores (race, player, name, time_ms, set_at) VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT DO UPDATE SET
-      name = excluded.name,
-      time_ms = min(time_ms, excluded.time_ms),
-      set_at = iif(excluded.time_ms < time_ms, excluded.set_at, set_at)`);
-  const top = db.prepare(`
-    SELECT name, time_ms AS timeMs FROM scores WHERE race = ? ORDER BY time_ms, set_at, player LIMIT ${TOP}`);
-  const total = db.prepare('SELECT count(*) AS total FROM scores WHERE race = ?');
-  const own = db.prepare(`
-    SELECT name, time_ms AS timeMs, 1 + (
-      SELECT count(*) FROM scores AS ahead WHERE ahead.race = mine.race
-        AND (ahead.time_ms, ahead.set_at, ahead.player) < (mine.time_ms, mine.set_at, mine.player)
-    ) AS rank FROM scores AS mine WHERE race = ? AND player = ?`);
-  const forget = db.prepare('DELETE FROM scores WHERE race < ?');
+  function read(current, now) {
+    if (race === current && now - readAt < REREAD_MS) return;
+    const day = current.slice(0, 10);
+    if (race !== current) sql('DELETE FROM scores WHERE race < ?', day);
+    rows = sql('SELECT player, name, time_ms AS timeMs, set_at AS setAt FROM scores WHERE race = ?', current).sort(byTime);
+    race = current;
+    readAt = now;
+  }
 
   return {
-    save(race, player, name, timeMs, at) { save.run(race, player, name, timeMs, at); },
-    // Player ids stay in here: anyone who knew one could race under that name.
-    board(race, player) {
-      return { total: total.get(race).total, top: top.all(race), you: own.get(race, player) ?? null };
+    board(current, player, now) {
+      read(current, now);
+      const index = rows.findIndex((row) => row.player === player);
+      return {
+        total: rows.length, top: rows.slice(0, TOP).map(visible),
+        you: index < 0 ? null : { ...visible(rows[index]), rank: index + 1 },
+      };
     },
-    forgetBefore(day) { forget.run(day); },
-    close() { db.close(); },
+    // Only a faster time counts. A slower one can still change the name, which is how
+    // players rename themselves.
+    save(current, player, name, timeMs, now) {
+      read(current, now);
+      const before = rows.find((row) => row.player === player);
+      const row = before && before.timeMs <= timeMs ? { ...before, name } : { player, name, timeMs, setAt: now };
+      if (before && before.name === row.name && before.timeMs === row.timeMs) return;
+      sql('INSERT OR REPLACE INTO scores (race, player, name, time_ms, set_at) VALUES (?, ?, ?, ?, ?)',
+        current, player, name, row.timeMs, row.setAt);
+      rows = [...rows.filter((other) => other !== before), row].sort(byTime);
+    },
   };
 }

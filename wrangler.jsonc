@@ -1,0 +1,19 @@
+// The leaderboard's settings on Cloudflare. ./publish.sh puts it there.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "daily-race",
+  "main": "server/worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "build": { "command": "node server/files.mjs" },
+  "durable_objects": { "bindings": [{ "name": "RACE", "class_name": "Race" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Race"] }],
+
+  // The pages that may use the leaderboard. Games on itch.io run on itch.zone.
+  "vars": { "PAGES": ["https://isaac-mullen.github.io", "https://*.itch.zone"] },
+
+  // Nothing about visitors is kept, and there is only the one address.
+  "observability": { "enabled": false },
+  "send_metrics": false,
+  "workers_dev": true,
+  "preview_urls": false
+}

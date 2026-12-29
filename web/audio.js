@@ -196,7 +196,8 @@ export function music(context, { music: buffer }, out) {
 const CAR = { engine, tyres, nitrous, turbo, lights };
 
 export function createSound() {
-  let mode = storage.get('sound').mode ?? 0;
+  let { mode } = storage.get('sound');
+  if (![0, 1, 2].includes(mode)) mode = 0;
   let context, master, asked = false;
   const sounds = {}, channels = {}, updates = {};
 

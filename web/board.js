@@ -1,55 +1,76 @@
 // Today's race: your best run, the leaderboard, your name and the countdown to
-// the next track.
+// the next race.
 import { $, formatTime, setHidden, show, storage } from './page.js';
+import { raceAt } from './today.js';
 
-// `today` is what /api/today said when the page loaded.
-export function openBoard(today) {
-  // The page's own clock may be wrong, but it does count time correctly.
-  const endsAt = Date.now() + today.msLeft;
+// Reads what is kept from an earlier visit. On itch.io every game shares one storage, so
+// anything might be in there.
+function readPlayer() {
+  const { id, name } = storage.get('player');
+  if (typeof id === 'string' && /^[0-9a-f]{32}$/.test(id) && typeof name === 'string') return { id, name };
+  // The id is what proves that a score is yours, so it is never shown to anyone.
+  const bytes = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0'));
+  return { id: bytes.join(''), name: `Racer ${Math.floor(Math.random() * 10000)}` };
+}
+function readBest(race) {
+  const best = storage.get('best'), { timeMs, splits, inputs } = best;
+  return best.race === race && Number.isInteger(timeMs) && Array.isArray(splits) && typeof inputs === 'string' ? best : null;
+}
 
-  const player = storage.get('player');
-  if (!player.id) {
-    // The id is what proves that a score is yours, so it is never shown to anyone.
-    player.id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
-    player.name = 'Racer ' + parseInt(player.id.slice(0, 8), 16) % 10000;
-    storage.set('player', player);
+// `leaderboard` is the server's address, if there is one, and `tracks` are the ones
+// that take turns. Both come from race.json.
+export async function openBoard({ leaderboard, tracks }) {
+  const player = readPlayer();
+  storage.set('player', player);
+
+  // This goes as plain text. For anything else, a browser first asks another website for
+  // permission, which would double the number of requests.
+  async function ask(what, question, options) {
+    const response = await fetch(leaderboard + what, { method: 'POST', body: JSON.stringify(question), ...options });
+    return { status: response.status, ...await response.json() };
   }
 
-  // { race, timeMs, splits, inputs, sent }
-  let best = storage.get('best');
-  if (best.race !== today.race) best = null;
+  // The leaderboard knows the time for certain, but the race does not wait long for it.
+  const first = leaderboard && await ask('board', { player: player.id }, { signal: AbortSignal.timeout(3000) }).catch(() => null);
+  const answered = Number.isInteger(first?.now);
+  const { day, track, race, msLeft } = raceAt(answered ? first.now : Date.now(), tracks);
+  // This computer's own clock may be wrong, but it does count correctly.
+  const endsAt = Date.now() + msLeft;
+
+  let best = readBest(race);      // { race, timeMs, splits, inputs, sent }
   let over = false;
 
   // Sends the best run if the server does not have it yet, and otherwise asks how
   // the board looks now. A run that could not be sent simply goes along next time.
   async function sync() {
+    if (!leaderboard) return show('standing', 'Your best time stays on this computer');
     const run = best?.sent === false ? best : null;
     try {
-      const response = run
-        ? await fetch('/api/scores', {
-          method: 'POST', keepalive: true,      // arrives even if the page is closed right now
-          body: JSON.stringify({ race: today.race, player: player.id, name: player.name, inputs: run.inputs }),
-        })
-        : await fetch('/api/leaderboard', { headers: { 'x-player': player.id } });
-      const answer = await response.json();
-      if (response.status === 409 || (response.ok && answer.race !== today.race)) {
-        over = true;
-        return;
-      }
-      if (run && (response.ok || response.status === 422)) {
-        run.sent = true;
-        storage.set('best', best);
-      }
-      if (!response.ok) throw new Error(answer.error);
-      draw(answer);
-    } catch (error) {
-      const offline = error instanceof TypeError || error instanceof SyntaxError;
-      show('standing', !offline ? error.message : run ? 'No connection. Your time will be sent later.' : 'No connection.', 'bad');
+      take(run
+        ? await ask('run', { race, player: player.id, name: player.name, inputs: run.inputs }, { keepalive: true })    // arrives even if the page is closed right now
+        : await ask('board', { player: player.id }), run);
+    } catch {
+      show('standing', run ? 'No connection. Your time will be sent later.' : 'No connection.', 'bad');
     }
   }
   // One at a time, so that answers cannot overtake each other.
   let queue = Promise.resolve();
   const syncSoon = () => { queue = queue.then(sync); };
+
+  function take(answer, run) {
+    if (answer.race !== race) {
+      // Either a new day has begun, or the leaderboard already has a newer version of the game.
+      if (raceAt(answer.now, tracks).race === race) show('standing', 'There is a new version. Please reload the page.', 'bad');
+      else over = true;
+      return;
+    }
+    if (run && [200, 422].includes(answer.status)) {
+      run.sent = true;
+      storage.set('best', best);
+    }
+    if (answer.status === 200) draw(answer);
+    else show('standing', answer.error, 'bad');
+  }
 
   function draw({ total, top, you }) {
     const rows = top.map(({ name, timeMs }, i) => ({ rank: i + 1, name, timeMs }));
@@ -80,26 +101,28 @@ export function openBoard(today) {
     const left = Math.ceil((endsAt - Date.now()) / 1000);
     if (left <= 0) over = true;
     const pad = (number) => String(number).padStart(2, '0');
-    show('next', over ? 'New track is up!'
-      : `Next track in ${Math.floor(left / 3600)}:${pad(Math.floor(left / 60) % 60)}:${pad(left % 60)}`);
+    show('next', over ? 'A new race is up!'
+      : `Next race in ${Math.floor(left / 3600)}:${pad(Math.floor(left / 60) % 60)}:${pad(left % 60)}`);
   }
   countDown();
   setInterval(countDown, 1000);
 
   document.addEventListener('visibilitychange', () => { if (!document.hidden) syncSoon(); });
-  show('race', today.track);
-  syncSoon();
+  show('race', track.name);
+  if (answered && best?.sent !== false) take(first);
+  else syncSoon();
 
   return {
+    day, track,
     get best() { return best; },
-    // Another race has started, so runs on this track no longer count.
+    // Another race has started, so runs in this one no longer count.
     get over() { return over; },
     show(visible) { setHidden('board', !visible); },
     rename() { field.focus(); field.select(); },
     // `inputs` holds what was pressed in each tick, up to and including the last.
     finish(timeMs, splits, inputs) {
       if (!best || timeMs < best.timeMs) {
-        best = { race: today.race, timeMs, splits, inputs: btoa(String.fromCharCode(...inputs)), sent: false };
+        best = { race, timeMs, splits, inputs: btoa(String.fromCharCode(...inputs)), sent: false };
         storage.set('best', best);
       }
       syncSoon();
