@@ -1,7 +1,9 @@
 // Today's race: your best run, the leaderboard, your name and the countdown to
 // the next race.
-import { $, formatTime, setHidden, show, storage } from './page.js';
+import { $, formatGap, formatTime, setHidden, show, storage } from './page.js';
 import { raceAt } from './today.js';
+
+const FEW = 5;      // places on the start screen
 
 // Reads what is kept from an earlier visit. On itch.io every game shares one storage, so
 // anything might be in there.
@@ -39,6 +41,8 @@ export async function openBoard({ leaderboard, tracks }) {
 
   let best = readBest(race);      // { race, timeMs, splits, inputs, sent }
   let over = false;
+  let known = { total: 0, you: 0, rows: [] };     // what the leaderboard said last, see server/scores.mjs
+  let size = '';                  // of the board: 'small' on the start screen, 'full' after a race, or hidden
 
   // Sends the best run if the server does not have it yet, and otherwise asks how
   // the board looks now. A run that could not be sent simply goes along next time.
@@ -60,30 +64,55 @@ export async function openBoard({ leaderboard, tracks }) {
   function take(answer, run) {
     if (answer.race !== race) {
       // Either a new day has begun, or the leaderboard already has a newer version of the game.
-      if (raceAt(answer.now, tracks).race === race) show('standing', 'There is a new version. Please reload the page.', 'bad');
-      else over = true;
-      return;
+      over = raceAt(answer.now, tracks).race !== race;
+      return show('standing', over ? 'This race is over' : 'There is a new version. Please reload the page.', 'bad');
     }
     if (run && [200, 422].includes(answer.status)) {
       run.sent = true;
       storage.set('best', best);
     }
-    if (answer.status === 200) draw(answer);
-    else show('standing', answer.error, 'bad');
+    if (answer.status !== 200) return show('standing', answer.error, 'bad');
+    const { total, you } = known = answer;
+    draw();
+    show('standing', !total ? 'No times yet. Be first!'
+      : you ? `You are ${you} of ${total}` : `${total} ${total === 1 ? 'racer' : 'racers'} so far`);
   }
 
-  function draw({ total, top, you }) {
-    const rows = top.map(({ name, timeMs }, i) => ({ rank: i + 1, name, timeMs }));
-    if (you && you.rank > rows.length) rows.push(you);
-    $('rows').replaceChildren(...rows.map(({ rank, name, timeMs }) => {
+  function draw() {
+    const { total, you, rows } = known, full = size === 'full', drawn = [];
+    const mine = rows.find(({ rank }) => rank === you)?.timeMs;
+    const line = (...texts) => {
       const row = document.createElement('tr');
-      for (const text of [rank, name, formatTime(timeMs)]) row.insertCell().textContent = text;
-      if (rank === you?.rank) row.className = 'you';
+      for (const text of texts) row.insertCell().textContent = text;
+      drawn.push(row);
       return row;
-    }));
-    show('standing', !total ? 'No times yet. Set the first!'
-      : you ? `You are ${you.rank} of ${total}` : `${total} ${total === 1 ? 'racer' : 'racers'} so far`);
+    };
+    // The places that are left out, if there are any before this one.
+    let last = 0;
+    const skipTo = (rank) => { if (rank > last + 1) line('', `··· ${rank - last - 1} more ···`, '', '').className = 'more'; };
+    for (const { rank, name, timeMs } of rows) {
+      if (!full && rank > FEW && rank !== you) continue;
+      skipTo(rank);
+      // The third text is how far that is from your own time. Only the end screen has room for it.
+      const row = line(rank, name, !you ? '' : rank === you ? 'You' : formatGap(timeMs - mine), formatTime(timeMs));
+      if (rank === you) row.className = 'you';
+      last = rank;
+    }
+    if (full) skipTo(total + 1);
+    $('rows').replaceChildren(...drawn);
+    centre();
   }
+
+  // The list scrolls by whole rows. It begins with your own place in the middle, and those
+  // just ahead and behind around it.
+  const list = $('list'), lines = $('rows').rows;
+  const height = () => lines[0]?.getBoundingClientRect().height || 1;
+  const scrollTo = (line) => { list.scrollTop = Math.round(line) * height(); };
+  function centre() {
+    setHidden('scroll', list.scrollHeight <= list.clientHeight);
+    scrollTo([...lines].findIndex((line) => line.className === 'you') - (list.clientHeight / height() - 1) / 2);
+  }
+  new ResizeObserver(centre).observe(list);
 
   const field = $('name');
   field.value = player.name;
@@ -100,6 +129,7 @@ export async function openBoard({ leaderboard, tracks }) {
   function countDown() {
     const left = Math.ceil((endsAt - Date.now()) / 1000);
     if (left <= 0) over = true;
+    show('again', over ? 'Join it' : 'Race again');
     const pad = (number) => String(number).padStart(2, '0');
     show('next', over ? 'A new race is up!'
       : `Next race in ${Math.floor(left / 3600)}:${pad(Math.floor(left / 60) % 60)}:${pad(left % 60)}`);
@@ -117,13 +147,27 @@ export async function openBoard({ leaderboard, tracks }) {
     get best() { return best; },
     // Another race has started, so runs in this one no longer count.
     get over() { return over; },
-    show(visible) { setHidden('board', !visible); },
+    show(wanted) {
+      if (size === wanted) return;
+      size = wanted;
+      setHidden('board', !size);
+      $('board').className = size;
+      draw();
+    },
+    scroll: (by) => scrollTo(list.scrollTop / height() + by),
     rename() { field.focus(); field.select(); },
-    // `inputs` holds what was pressed in each tick, up to and including the last.
+    // `inputs` holds what was pressed in each tick, up to and including the last, unless
+    // the run was too long to count.
     finish(timeMs, splits, inputs) {
-      if (!best || timeMs < best.timeMs) {
+      const gap = best ? formatGap(timeMs - best.timeMs) : '';
+      show('lap', formatTime(timeMs));
+      if (!inputs) show('verdict', 'Runs over 5 minutes do not count', 'bad');
+      else if (best && timeMs >= best.timeMs) show('verdict', `${gap} to your best ${formatTime(best.timeMs)}`);
+      else {
+        show('verdict', best ? `New best! ${gap}` : 'Your first time today', 'good');
         best = { race, timeMs, splits, inputs: btoa(String.fromCharCode(...inputs)), sent: false };
         storage.set('best', best);
+        show('standing', 'Sending your time...');
       }
       syncSoon();
     },

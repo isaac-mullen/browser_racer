@@ -18,13 +18,27 @@
     <div id="best"></div>
     <div id="count"></div>
     <div id="message"></div>
-    <div id="keys"><span>↑↓←→</span>/ WASD drive<br>Space drift<b> + turbo</b><br>L Shift nitrous<br>↑ on 2 <b>boost </b>start<br>R restart<br>T theme<br>M sound</div>
+    <div id="keys">
+      <h2>How to drive</h2>
+      <dl>
+        <dt><kbd>↑</kbd></dt><dd>Gas<p>Let go to brake</p></dd>
+        <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Steer (or WASD)</dd>
+        <dt><kbd>Space</kbd></dt><dd>Drift<p>Hold in a turn, let go for turbo</p></dd>
+        <dt><kbd>L Shift</kbd></dt><dd>Nitrous</dd>
+      </dl>
+      <p>When the count shows 2, hit <kbd>↑</kbd> for a boost start</p>
+      <div id="extras"><kbd>R</kbd>Restart <kbd>M</kbd>Sound <kbd>T</kbd>Theme</div>
+    </div>
     <div id="board" hidden>
-      <div id="race"></div>
-      <table><tbody id="rows"></tbody></table>
+      <output id="lap"></output>
+      <div id="verdict"></div>
+      <h2>Leaderboard<span id="race"></span></h2>
+      <div id="list"><table><tbody id="rows"></tbody></table></div>
       <div id="standing"></div>
-      <label>N name <input id="name" maxlength="16" autocomplete="off" spellcheck="false"></label>
+      <div id="retry"><kbd>R</kbd><span id="again"></span></div>
+      <label><kbd>N</kbd>Name<input id="name" maxlength="16" autocomplete="off" spellcheck="false"></label>
       <div id="next"></div>
+      <div id="scroll"><kbd>↑</kbd><kbd>↓</kbd>Scroll</div>
     </div>
     <div id="speed"><output id="kmh">0</output><span>km/h</span></div>
     <div id="nitrous"><div id="tank"><div id="supply"></div></div>Nitrous</div>

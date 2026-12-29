@@ -10,7 +10,7 @@ const std::vector<TuningField> TUNING_FIELDS = {
     {"accel", &Tuning::accel, 5, 40},
     {"accelFade", &Tuning::accelFade, 1, 8},
     {"brake", &Tuning::brake, 10, 80},
-    {"coast", &Tuning::coast, 0, 20},
+    {"coast", &Tuning::coast, 0, 60},
     {"steerAttack", &Tuning::steerAttack, 2, 30},
     {"steerRelease", &Tuning::steerRelease, 2, 40},
     {"steerCurve", &Tuning::steerCurve, 1, 3},
@@ -23,6 +23,9 @@ const std::vector<TuningField> TUNING_FIELDS = {
     {"driftKeep", &Tuning::driftKeep, 0, 1},
     {"driftPower", &Tuning::driftPower, 0, 1},
     {"driftCounter", &Tuning::driftCounter, 0.2, 1},
+    {"driftCross", &Tuning::driftCross, 0.1, 1},
+    {"driftBack", &Tuning::driftBack, 0, 1.5},
+    {"driftHold", &Tuning::driftHold, 0.1, 3},
     {"driftSlide", &Tuning::driftSlide, 0, 3},
     {"driftSlideTime", &Tuning::driftSlideTime, 0.05, 0.6},
     {"turboAngle", &Tuning::turboAngle, 0.5, 6},
@@ -326,9 +329,10 @@ static void hitRails(const Track& track, Car& car, int segment) {
 // ------------------------------------------------------------------------ car
 
 constexpr double FULL_STEER_SPEED = 7;  // m/s below which turning fades to nothing
-constexpr double DRIFT_MIN_SPEED = 10;  // m/s
+constexpr double DRIFT_MIN_SPEED = 10;  // m/s to begin a drift
+constexpr double DRIFT_LOW_SPEED = 5;   // m/s to keep it going
 constexpr double DRIFT_JUDGE = 0.15;    // seconds over which a turn is judged
-constexpr double DRIFT_HOLD = 0.7;      // share of driftSteer that keeps a drift going
+constexpr double DRIFT_FURTHER = 0.09;  // radians that count as getting further round
 constexpr double DRIFT_IN = 10, DRIFT_OUT = 5;  // per second
 constexpr double DRIFT_ASK = 0.3;       // seconds in which the drift key and a direction belong together
 constexpr double REVERSE_ACCEL = 12, REVERSE_SPEED = 8;
@@ -347,7 +351,7 @@ static void endDrift(Car& car, const Tuning& t) {
     const TurboLevel level = turboLevel(saved, t);
     car.nitroUsed *= 1 - (level == PURPLE_TURBO ? t.nitroPurple : level == BLUE_TURBO ? t.nitroBlue : 0);
     car.turbo = std::fmax(car.turbo, saved);
-    car.charge = car.back = 0;
+    car.charge = car.back = car.idle = 0;
 }
 
 // Before a drift swings in, the car slides over a little the other way, like a kart that
@@ -373,10 +377,11 @@ static void drive(Car& car, const Tuning& t, uint8_t input, bool canReverse) {
     const bool brake = input & BRAKE, throttle = (input & THROTTLE) && !brake;
 
     // Steering is quick to build and quicker to let go, so a tap is a nudge. A drift
-    // holds on to its turn: letting go or steering the other way opens it up at first,
-    // and only ends it after a moment.
+    // holds on to its turn: letting go or steering the other way opens it up more slowly,
+    // and takes the car over to the other side more slowly still.
     const bool releasing = turn == 0 || turn * car.steer < 0, against = car.side && (input & DRIFT) && turn != car.side;
-    car.steer = approach(car.steer, turn, (releasing ? t.steerRelease : t.steerAttack) * (against ? t.driftCounter : 1) * DT);
+    const double ease = !against ? 1 : releasing ? t.driftCounter : t.driftCross;
+    car.steer = approach(car.steer, turn, (releasing ? t.steerRelease : t.steerAttack) * ease * DT);
 
     double speed = length(car.vel);
     Vec2 dir = {std::cos(car.heading), std::sin(car.heading)};
@@ -385,13 +390,15 @@ static void drive(Car& car, const Tuning& t, uint8_t input, bool canReverse) {
     // Full lock always means the same radius at the same speed.
     const double lock = car.steer * std::pow(std::fabs(car.steer), t.steerCurve - 1);
 
-    // The tyres only ever let go when asked to, and only in a turn that is steep
-    // enough: the drift key does nothing on a straight, and a drift that straightens
-    // out or swings the other way is over.
+    // The tyres only ever let go when asked to, and only in a turn that is steep enough:
+    // the drift key does nothing on a straight. From then on the drift holds, however
+    // shallow it gets by steering against it. It is over once the car has clearly turned
+    // back, or has gone straight on for a while.
     car.turning += (lock - car.turning) * (1 - std::exp(-DT / DRIFT_JUDGE));
-    const bool drifting = (input & DRIFT) && forward > DRIFT_MIN_SPEED &&
-                          std::fabs(car.turning) > t.driftSteer * (car.side ? DRIFT_HOLD : 1);
-    const int side = drifting ? (car.turning > 0 ? 1 : -1) : 0;
+    const bool holds = forward > DRIFT_LOW_SPEED && car.back > -t.driftBack && car.idle < 1;
+    const bool begins = forward > DRIFT_MIN_SPEED && std::fabs(car.turning) > t.driftSteer;
+    const int side = !(input & DRIFT) ? 0 : car.side && holds ? car.side : !begins ? 0 : car.turning > 0 ? 1 : -1;
+    const bool drifting = side != 0;
     if (side != car.side) endDrift(car, t);
     car.side = side;
     car.drift = approach(car.drift, drifting, (drifting ? DRIFT_IN : DRIFT_OUT) * DT);
@@ -409,8 +416,10 @@ static void drive(Car& car, const Tuning& t, uint8_t input, bool canReverse) {
     // but going over the same ground again earns nothing either.
     if (drifting) {
         car.back += turned * side;
+        car.idle = std::fmin(car.idle + DT / t.driftHold, 1);
         if (car.back > 0) {
             car.charge = std::fmin(car.charge + car.back / t.turboAngle * (1 - car.offRoad), 1);
+            car.idle = std::fmax(car.idle - car.back / DRIFT_FURTHER, 0);
             car.back = 0;
         }
     }
@@ -455,7 +464,7 @@ static void drive(Car& car, const Tuning& t, uint8_t input, bool canReverse) {
     double loss = car.offRoad * t.offRoadDrag * std::fmax(0, speed - t.offRoadSpeed);
     if (!car.boosting) loss += t.nitroFade * std::fmax(0, speed - t.topSpeed);
     if (brake && (forward >= 0.5 || !canReverse)) loss += t.brake;
-    else if (!brake && !throttle) loss += t.coast;
+    else if (!brake && !throttle && !car.boosting) loss += t.coast;
     if (speed > 0) car.vel = car.vel * (std::fmax(0, speed - loss * DT) / speed);
 }
 

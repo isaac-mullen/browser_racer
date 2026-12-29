@@ -34,6 +34,7 @@ double Feel::revs() const {
 void Feel::update(double seconds) {
     const double speed = speedOf(game.run.car), share = shareOfTopSpeed();
     clock += seconds;
+    slowing = (game.input & BRAKE) || (speed > 1 && !(game.input & THROTTLE) && !game.run.car.boosting);
     poseCar(seconds);
 
     int now = gear;
@@ -73,11 +74,12 @@ void Feel::update(double seconds) {
 }
 
 // A drift looks wilder than it drives: the car is drawn further round than it is, and
-// more so in a harder turn. The physics know nothing of this.
+// more so in a harder turn, but still a little when it is steered against. The physics
+// know nothing of this.
 void Feel::poseCar(double seconds) {
     const Car& car = game.run.car;
     const int way = car.side ? car.side : car.slideFor;
-    hang.follow(way * HANG_OUT * (0.4 + 0.6 * std::fabs(car.turning)), 11, seconds);
+    hang.follow(way * HANG_OUT * (0.4 + 0.6 * std::fmax(car.turning * way, 0)), 11, seconds);
     game.frame = frameOf(placeOnGround(game.car.pos, game.run.nearest), game.car.heading + hang.at);
     // Any faster, and the spokes would seem to turn backwards.
     roll = std::fmod(roll + std::fmin(speedOf(game.car) / WHEEL_RADIUS, 20) * seconds, 2 * PI);

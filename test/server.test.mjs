@@ -12,6 +12,7 @@ import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { openSim, readTracks } from '../server/files.mjs';
 import { createRace } from '../server/race.mjs';
+import { openScores } from '../server/scores.mjs';
 import { createRaceServer } from '../server/server.mjs';
 import { raceAt } from '../web/today.js';
 import { drive, newSim } from './autopilot.mjs';
@@ -24,6 +25,7 @@ after(() => rmSync(folder, { recursive: true, force: true }));
 
 const id = (n) => n.toString(16).padStart(32, '0');
 const base64 = (inputs) => Buffer.from(inputs).toString('base64');
+const own = ({ rows, you }) => rows.find(({ rank }) => rank === you);
 
 // ----------------------------------------------------------------- two servers
 
@@ -80,24 +82,20 @@ for (const [place, start] of Object.entries(places)) {
     ask('/api/run', { race: race(), player: id(player), name, inputs: base64(inputs), ...extra });
 
   on('the server drives the run again and ranks the time it gets', async () => {
-    const run = lap(0.9);
-    assert.deepEqual(await board(1), { status: 200, race: race(), total: 0, top: [], you: null });
-    assert.deepEqual(await submit(1, run, 'Ann'), {
-      status: 200, race: race(), timeMs: run.timeMs, total: 1,
-      top: [{ name: 'Ann', timeMs: run.timeMs }], you: { name: 'Ann', timeMs: run.timeMs, rank: 1 },
-    });
-    assert.deepEqual((await board(1)).you, { name: 'Ann', timeMs: run.timeMs, rank: 1 });
+    const run = lap(0.9), after = { status: 200, race: race(), total: 1, you: 1, rows: [{ rank: 1, name: 'Ann', timeMs: run.timeMs }] };
+    assert.deepEqual(await board(1), { status: 200, race: race(), total: 0, you: 0, rows: [] });
+    assert.deepEqual(await submit(1, run, 'Ann'), { ...after, timeMs: run.timeMs });
+    assert.deepEqual(await board(1), after);
   });
 
   on('only a faster run counts, and a slower one still changes the name', async () => {
     const slow = lap(0.6), fast = lap(0.9), middle = lap(0.75);
     assert.ok(fast.timeMs < middle.timeMs && middle.timeMs < slow.timeMs);
     await submit(1, slow);
-    assert.equal((await submit(1, fast)).you.timeMs, fast.timeMs);
+    assert.equal(own(await submit(1, fast)).timeMs, fast.timeMs);
     const answer = await submit(1, middle, 'New name');
     assert.equal(answer.timeMs, middle.timeMs);
-    assert.deepEqual(answer.you, { name: 'New name', timeMs: fast.timeMs, rank: 1 });
-    assert.equal(answer.total, 1);
+    assert.deepEqual(answer.rows, [{ rank: 1, name: 'New name', timeMs: fast.timeMs }]);
   });
 
   on('equal times rank by who was first, even after driving it again', async () => {
@@ -106,19 +104,20 @@ for (const [place, start] of Object.entries(places)) {
       clock.now += 1000;
     }
     const ranks = [];
-    for (const player of [1, 2, 3]) ranks.push((await board(player)).you.rank);
+    for (const player of [1, 2, 3]) ranks.push((await board(player)).you);
     assert.deepEqual(ranks, [2, 3, 1]);
   });
 
-  on('the board shows the ten fastest, your own rank, and nobody\'s id', async () => {
+  on('the board lists everyone in order, says which one is you, and shows nobody\'s id', async () => {
     const runs = Array.from({ length: 12 }, (_, i) => lap(0.5 + i * 0.035));
     for (const [i, run] of runs.entries()) assert.equal((await submit(i + 1, run)).status, 200);
     const answer = await board(1), fastest = runs.map((run) => run.timeMs).sort((a, b) => a - b);
     assert.equal(answer.total, 12);
-    assert.deepEqual(answer.top.map((row) => row.timeMs), fastest.slice(0, 10));
-    assert.equal(answer.you.rank, fastest.indexOf(runs[0].timeMs) + 1);
+    assert.deepEqual(answer.rows.map((row) => row.timeMs), fastest);
+    assert.deepEqual(answer.rows.map((row) => row.rank), fastest.map((_, i) => i + 1));
+    assert.deepEqual(own(answer), { rank: fastest.indexOf(runs[0].timeMs) + 1, name: 'P1', timeMs: runs[0].timeMs });
     assert.doesNotMatch(JSON.stringify(answer), /0{20}/);
-    assert.equal((await board()).you, null);
+    assert.deepEqual(await board(), { ...answer, you: 0 });
   });
 
   on('runs that prove nothing are refused and leave no trace', async () => {
@@ -146,7 +145,7 @@ for (const [place, start] of Object.entries(places)) {
       ['<b>&amp;</b>', '<b>&amp;</b>'], ['x'.repeat(99), 'x'.repeat(16)], ['😀'.repeat(20), '😀'.repeat(16)],
       ['z' + '\u0335'.repeat(30) + 'o', 'z\u0335\u0335o'], ['\uD800', 'Racer'], ['\u200B \u3000', 'Racer'], ['', 'Racer'],
       [undefined, 'Racer'], [42, 'Racer'], [{ toString: 1 }, 'Racer'], ["'); DROP TABLE scores;--", "'); DROP TABLE s"],
-    ]) assert.equal((await submit(1, lap(0.9), 'A', { name: sent })).you.name, kept);
+    ]) assert.equal(own(await submit(1, lap(0.9), 'A', { name: sent })).name, kept);
   });
 
   on('scores survive a restart', async () => {
@@ -168,7 +167,7 @@ for (const [place, start] of Object.entries(places)) {
     const answer = await submit(1, run, 'A', { race: late });
     assert.equal(answer.status, 409);
     assert.equal(answer.race, race(), 'and the page learns that a new day has begun');
-    assert.deepEqual(await board(1), { status: 200, race: race(), total: 0, top: [], you: null });
+    assert.deepEqual(await board(1), { status: 200, race: race(), total: 0, you: 0, rows: [] });
     assert.equal((await submit(1, run)).status, 200);
   });
 
@@ -244,6 +243,21 @@ test('a huge upload is refused, and not kept in memory', async (t) => {
   const body = new ReadableStream({ pull(sink) { most = Math.max(most, process.memoryUsage().arrayBuffers); if (left--) sink.enqueue(new Uint8Array(1_000_000)); else sink.close(); } });
   assert.equal((await fetch(url + '/api/run', { method: 'POST', body, duplex: 'half' })).status, 413);
   assert.ok(most - before < 100e6, `${Math.round((most - before) / 1e6)} MB`);
+});
+
+test('a long board gives the first hundred and everyone around you', () => {
+  const file = new DatabaseSync(':memory:'), scores = openScores((statement, ...values) => file.prepare(statement).all(...values));
+  for (let i = 300; i > 0; i--) scores.save('2026-01-05 a 1', id(i), `P${i}`, 60_000 + i, 0);
+  const ranks = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  for (const [you, ...wanted] of [
+    [0, ranks(1, 100)], [1, ranks(1, 100)], [50, ranks(1, 100)], [51, ranks(1, 101)], [100, ranks(1, 150)], [151, ranks(1, 201)],
+    [152, ranks(1, 100), ranks(102, 202)], [299, ranks(1, 100), ranks(249, 300)], [300, ranks(1, 100), ranks(250, 300)],
+  ]) {
+    const { total, rows, ...answer } = scores.board('2026-01-05 a 1', id(you), 0);
+    assert.equal(total, 300);
+    assert.equal(answer.you, you);
+    assert.deepEqual(rows, wanted.flat().map((rank) => ({ rank, name: `P${rank}`, timeMs: 60_000 + rank })), `from place ${you}`);
+  }
 });
 
 test('a row deleted by hand is gone from the board a minute later', async (t) => {

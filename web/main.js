@@ -13,6 +13,8 @@ const KEYS = {
   Space: DRIFT, ShiftLeft: NITRO,
 };
 const COMMANDS = ['KeyR', 'KeyT', 'KeyN', 'KeyM'];
+const SCROLL = { ArrowUp: -1, ArrowDown: 1, KeyW: -1, KeyS: 1 };        // rows, on the end screen
+const BOARD_DELAY = 1200;   // ms after the finish until the leaderboard covers the screen
 const LIGHTS = 14;          // on the nitrous bar, 8 game pixels wide as drawn in style.css
 const TURBOS = ['', 'yellow', 'blue', 'purple'];        // what the levels of a mini turbo look like
 const touch = matchMedia('(hover: none) and (pointer: coarse)');        // a phone or a tablet
@@ -26,6 +28,8 @@ const sound = createSound();
 const waiting = [];
 const held = [];        // key codes, oldest first
 let tapped = 0;         // pressed since the last tick, even if already let go
+let scroll = null;      // moves the leaderboard by some rows, while it covers the screen
+let scrollKey = '';     // the latest key pressed since then: one still held from the race does not scroll
 
 function onKey(event) {
   // This runs before the game library's own listener, which would otherwise
@@ -40,6 +44,8 @@ function onKey(event) {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (!KEYS[event.code] && !COMMANDS.includes(event.code)) return;
   event.preventDefault();
+  if (down && !event.repeat) scrollKey = scroll ? event.code : '';
+  if (down && scroll && event.code === scrollKey && SCROLL[event.code]) scroll(SCROLL[event.code]);
   if (!event.repeat) waiting.push({ code: event.code, down, at: event.timeStamp });
 }
 addEventListener('keydown', onKey, true);
@@ -113,7 +119,13 @@ async function start() {
     // small that nothing would fit.
     const px = Math.min(pixel, innerWidth / 320, innerHeight / 300);
     document.documentElement.style.setProperty('--px', `${px}px`);
-    $('hud').className = innerWidth / px < 630 ? 'narrow' : '';
+    // The start screen has its message between the two panels or above them, whichever
+    // leaves more room. A phone has only one panel.
+    const fit = (size) => size >= px || size * ratio < 2 ? Math.min(px, size) : Math.floor(size * ratio) / ratio;
+    const phone = touch.matches, between = fit((innerWidth - (phone ? 184 : 128) * px) / 464);
+    const above = fit(Math.min(innerWidth / (phone ? 240 : 472), (innerHeight - 156 * px) / 189));
+    document.documentElement.style.setProperty('--fine', `${Math.max(between, above)}px`);
+    $('hud').className = `${innerWidth / px < 630 ? 'narrow' : ''} ${above > between ? 'stacked' : ''}`;
   };
   resize((width, height) => { game._game_init(width, height); return game._game_resize(width, height); });
   addEventListener('resize', () => resize(game._game_resize));
@@ -134,7 +146,7 @@ async function start() {
   const pressed = new Uint8Array(LONGEST_RUN);    // what this run was driven with, tick by tick, countdown and all
   let length = 0;
   let ready = false;          // nothing happens until the player first asks for it
-  let nextTick = performance.now(), lastFrame = nextTick, splitUntil = 0;
+  let nextTick = performance.now(), lastFrame = nextTick, splitUntil = 0, boardFrom = Infinity;
   let launch = 0;             // how good the start was: 0 to 1
   let refilled = false;       // whether a turbo has just given back some nitrous
 
@@ -147,6 +159,7 @@ async function start() {
     length = launch = 0;
     show('split', '');
     splitUntil = 0;
+    boardFrom = Infinity;
   }
 
   const commands = {
@@ -174,8 +187,8 @@ async function start() {
     if (!finished) return;
     const timeMs = game._game_time_ms();
     if (!best || timeMs < best.timeMs) best = { timeMs, splits: splits() };
-    if (length <= LONGEST_RUN) board?.finish(timeMs, splits(), pressed.subarray(0, length));
-    else if (board) flash('Runs over 5 minutes do not count');
+    board?.finish(timeMs, splits(), length <= LONGEST_RUN ? pressed.subarray(0, length) : null);
+    boardFrom = now + BOARD_DELAY;
   }
 
   function frame(now) {
@@ -207,7 +220,8 @@ async function start() {
     if (refilled && !calm.matches) $('supply').animate({ backgroundColor: ['#fff', '#3af', '#fff', '#3af'], easing: 'steps(1)' }, 450);
     refilled = false;
     const driving = !!started && !finished;
-    board?.show(!driving && !counting);
+    scroll = now >= boardFrom && board ? board.scroll : null;
+    board?.show(scroll ? 'full' : ready ? '' : 'small');
     show('best', (practice ? `Practice: ${track}\n` : '') + (best && (practice || driving || counting) ? `Best ${formatTime(best.timeMs)}` : ''));
     const missed = driving && !!game._game_missed_gate();
     show('message', !driving && board?.over ? 'A new race is up!\nPress R to join it'
@@ -215,7 +229,7 @@ async function start() {
       : !ready ? (touch.matches ? 'You need a keyboard:\nplease use a computer' : document.hasFocus() ? 'Press spacebar\nto start' : 'Click here\nto play')
       : justStarted && launch ? (launch > 0.95 ? 'Perfect start!' : 'Good start!')
       : missed ? 'Missed a checkpoint\nGo back, or press R' : '', (!ready && !touch.matches) || missed ? 'blink' : justStarted ? 'start' : '');
-    setHidden('keys', ready || dev);
+    setHidden('keys', ready || dev || touch.matches);
 
     game._game_draw(1 - (nextTick - now) / TICK_MS, Math.min((now - lastFrame) / 1000, 0.1));
     lastFrame = now;

@@ -36,6 +36,7 @@ struct Feel {
     Glide hang;             // how much further round than it really is a drifting car is drawn, in radians
     double roll = 0;        // how far round its wheels have turned
     int gear = 1;
+    bool slowing = false;   // on the brake or off the gas, for the brake lights
     int shakeX = 0, shakeY = 0;     // how far to move the whole picture, in game pixels
     double skid = 0;        // how much the tyres are sliding: 0 to 1, for the sound
     double clock = 0;       // seconds since the page opened

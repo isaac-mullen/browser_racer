@@ -26,7 +26,7 @@ struct Tuning {
     double accel = 20;          // m/s2 from standstill
     double accelFade = 3.43;    // how late that fades as speed rises: higher pulls for longer
     double brake = 40;          // m/s2
-    double coast = 5;           // m/s2 lost with no pedal pressed
+    double coast = 25;          // m/s2 lost with no pedal pressed: enough to never need the brake
 
     double steerAttack = 8;     // how fast steering builds: 8 reaches full lock in 1/8 s
     double steerRelease = 14;   // how fast it lets go
@@ -35,12 +35,15 @@ struct Tuning {
     double cornering = 60;      // m/s2 of sideways pull, the limit at high speed
     double grip = 28;           // how fast sideways motion dies away, per second
 
-    double driftSteer = 0.5;    // share of full lock a turn has to keep up to count as a drift
+    double driftSteer = 0.5;    // share of full lock that a turn needs to become a drift
     double driftTurn = 1.3;     // turn rate multiplier while drifting
     double driftGrip = 0.287;   // grip multiplier while drifting
     double driftKeep = 0.8;     // share of the speed lost by turning that a drift gives back
     double driftPower = 0.7;    // engine multiplier while drifting
     double driftCounter = 0.55; // how fast the wheel comes out of the turn in a drift: 1 is as fast as without
+    double driftCross = 0.4;    // and how fast it then goes over to the other side
+    double driftBack = 0.4;     // radians the car can be steered back before the drift is over
+    double driftHold = 0.8;     // seconds a drift goes on without getting any further round
     double driftSlide = 0.9;    // metres the car slides over the other way as a drift begins
     double driftSlideTime = 0.16;   // seconds that takes
 
@@ -159,6 +162,7 @@ struct Car {
     double offRoad = 0;     // 0 on the road to 1 well off it
     double charge = 0;      // how far round this drift has gone: 1 fills the mini turbo
     double back = 0;        // radians it has turned back since, below 0
+    double idle = 0;        // how long it has hardly got any further round: at 1 the drift is over
     double turbo = 0;       // mini turbo pushing right now: 1 at most, dying away to 0
     double launch = 0;      // the same for the boost of a well-timed start
     double nitroUsed = 0;   // how much is missing from the nitrous tank, in ticks of burning it

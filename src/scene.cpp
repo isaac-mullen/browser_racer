@@ -100,7 +100,7 @@ static int drawCarPicture() {
     from.begin3D(1, 60);
     drawPlain(carModel.shadow, turn);
     drawPlain(carModel.body, body, light);
-    drawPlain(game.input & BRAKE ? carModel.brakeLights : carModel.tailLights, body);
+    drawPlain(game.feel.slowing ? carModel.brakeLights : carModel.tailLights, body);
     for (const float x : {AXLE_REAR, AXLE_FRONT})
         for (const float z : {-WHEEL_SIDE, WHEEL_SIDE}) {
             const Matrix roll = MatrixRotateZ((float)-step(game.feel.roll, PI / 15)), steer = MatrixRotateY(x > 0 ? (float)-step(front, 0.1) : 0);
@@ -531,9 +531,9 @@ static void drawGlows() {
         const double t = game.feel.clock + home.x * 3.7 + home.z * 1.9, bright = std::sin(t * 1.7);
         if (bright > 0) drawGlow({home.x + (float)std::sin(t * 0.8), home.y + 0.6f * (float)std::sin(t * 1.1), home.z + (float)std::cos(t * 0.7)}, 0.45, rgb(0xDF6), bright);
     }
-    const bool braking = game.input & BRAKE;
+    const bool bright = game.feel.slowing;
     for (const double side : {-0.7, 0.7})
-        drawGlow(game.frame.at(-2.2, side, 0.7), braking ? 1.4 : 0.8, rgb(0xF12), braking ? 0.8 : 0.45, 1.5);
+        drawGlow(game.frame.at(-2.2, side, 0.7), bright ? 1.4 : 0.8, rgb(0xF12), bright ? 0.8 : 0.45, 1.5);
     const double boost = game.feel.boost;
     if (boost > 0.1) {
         drawGlow(exhaust(0, 0.7 * boost), 0.9 * boost, BOOST, 0.7);

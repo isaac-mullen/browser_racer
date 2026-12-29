@@ -260,6 +260,20 @@ test('left and right are mirror images', async () => {
   assert.ok(Math.abs(z1) > 0.5);
 });
 
+test('letting go of the gas slows the car down for any corner, without the brake', async () => {
+  const sim = await newSim(WIDE);
+  const slow = (input, seconds, from = 63) => {
+    sim._sim_go();
+    sim._sim_place(100, 0, 0, from);
+    step(sim, seconds * 120, input);
+    return sim._sim_speed();
+  };
+  assert.ok(slow(0, 1) > 30 && slow(0, 1) < 45, `${slow(0, 1)} m/s after a second`);
+  assert.ok(slow(BRAKE, 1) < slow(0, 1) - 10, 'the brake is still stronger');
+  assert.equal(slow(0, 5), 0, 'it comes to a stand, and does not roll back');
+  assert.ok(slow(NITRO, 0.5, 45) > 48, 'nitrous alone does not count as letting go');
+});
+
 test('full lock turns tighter at low speed, and a short tap is only a nudge', async () => {
   const sim = await newSim(WIDE);
   const turned = (speed, ticks) => {
@@ -328,7 +342,7 @@ test('a drift turns tighter and comes out faster, but is no use on a straight', 
   assert.equal(straight(DRIFT), straight(0));
 });
 
-test('only a steep turn is a drift, and it is over when the turn is', async () => {
+test('only a steep turn becomes a drift, and it is over a moment after the turn is', async () => {
   const sim = await newSim(WIDE);
   // Drives on with the drift key held all along. Returns the share of the time that was a drift.
   const drifting = (seconds, steering) => {
@@ -346,10 +360,11 @@ test('only a steep turn is a drift, and it is over when the turn is', async () =
     assert.ok(drifting(0.8, () => RIGHT) > 0.6, 'a held key');
     const saved = sim._sim_turbo_saved();
     assert.ok(saved > 0);
-    drifting(0.3, () => 0);
-    assert.equal(sim._sim_drifting(), 0, 'straightened out, with the drift key still down');
+    assert.ok(drifting(0.6, () => 0) === 1, 'it survives a moment of going straight');
+    drifting(0.5, () => 0);
+    assert.equal(sim._sim_drifting(), 0, 'but no more than that, with the drift key still down');
     assert.equal(sim._sim_turbo_saved(), 0);
-    assert.ok(sim._sim_turbo() > saved * 0.5, 'which set off the turbo');
+    assert.ok(sim._sim_turbo() > saved * 0.4, 'which set off the turbo');
   }
 });
 
@@ -385,7 +400,7 @@ test('a drift begins with one slide over the other way, which changes nothing bu
   assert.ok(Math.abs(moved([5, DRIFT | LEFT], [60, 0])) < full / 3, 'called off');
 });
 
-test('steering against a drift opens it up a little, and only ends it when held', async () => {
+test('steering against a drift opens it up, and only ends it when held for long', async () => {
   const sim = await newSim(WIDE);
   for (const [name, value] of [['offRoadDrag', 0], ['offRoadGrip', 1], ['offRoadSpeed', sim.tuned('topSpeed')]]) sim.tune(name, value);    // room to turn
   // In a steady drift to the left, presses something else for a while and then goes on.
@@ -407,10 +422,11 @@ test('steering against a drift opens it up a little, and only ends it when held'
     return { less: (pressed.heading - held.heading) * 180 / Math.PI, back: pressed.back * 180 / Math.PI, over: pressed.over };
   };
   for (const speed of [25, 35, 50]) {
-    const tap = press(0.1, RIGHT, speed), short = press(0.15, RIGHT, speed), long = press(0.4, RIGHT, speed);
+    const tap = press(0.1, RIGHT, speed), short = press(0.15, RIGHT, speed), firm = press(0.4, RIGHT, speed), long = press(0.8, RIGHT, speed);
     assert.ok(tap.less > 5 && tap.less < 16 && short.less > tap.less + 4 && short.less < 27, `${tap.less} and ${short.less} degrees at ${speed} m/s`);
-    assert.ok(!tap.over && !short.over && short.back < 1, `the drift goes on at ${speed} m/s`);
-    assert.ok(long.over && long.back > 10, `holding it swings the car over at ${speed} m/s`);
+    assert.ok(firm.less > short.less + 20 && firm.back > 3, `it turns the car back ${firm.back} degrees at ${speed} m/s`);
+    assert.ok(!tap.over && !short.over && !firm.over && short.back < 1, `the drift goes on at ${speed} m/s`);
+    assert.ok(long.over && long.back > 20, `holding it swings the car over at ${speed} m/s`);
   }
   for (const seconds of [0.05, 0.1, 0.15, 0.2, 0.3]) assert.ok(press(seconds, RIGHT).less >= press(seconds, 0).less, `letting go for ${seconds} s does no more than that`);
 
@@ -425,6 +441,33 @@ test('steering against a drift opens it up a little, and only ends it when held'
   });
   sim.tune('driftCounter', usual);
   assert.deepEqual(now, before);
+});
+
+test('a long and shallow bend is one drift, which goes on saving up a turbo', async () => {
+  const sim = await newSim(WIDE);
+  // Steers into the bend for part of every half a second, and against it or not at all for the rest.
+  const bend = (into, otherwise, seconds, speed) => {
+    sim._sim_go();
+    sim._sim_place(100, 0, 0, speed);
+    step(sim, 50, THROTTLE | DRIFT | RIGHT);
+    let kept = true, last = 0, growing = 0;
+    for (let i = 0; i < seconds * 120; i++) {
+      sim._sim_step(THROTTLE | DRIFT | (i % 60 < 60 - into * 120 ? otherwise : RIGHT));
+      if (Math.abs(sim._sim_z()) > 15) sim._sim_place(100, 0, sim._sim_heading(), sim._sim_speed());    // room to go on
+      kept &&= sim._sim_drifting() === 1;
+      if (sim._sim_turbo_saved() > last) growing++;
+      last = Math.max(last, sim._sim_turbo_saved());
+    }
+    return { kept, saved: last, degrees: sim._sim_heading() * 180 / Math.PI };
+  };
+  for (const speed of [30, 45, 60]) for (const [into, otherwise] of [[0.2, 0], [0.25, 0], [0.3, LEFT], [0.35, LEFT]]) {
+    const { kept, saved, degrees } = bend(into, otherwise, 4, speed);
+    assert.ok(kept, `${into} s into the bend and then ${otherwise ? 'against it' : 'no key'} at ${speed} m/s`);
+    assert.ok(degrees > 60 && degrees < 330, `a shallow one: ${degrees} degrees in 4 s`);
+    assert.ok(saved > sim.tuned('turboBlue') * Math.min(1, degrees / 100), `${saved} saved after ${degrees} degrees`);
+  }
+  const { kept } = bend(0.15, LEFT, 3, 45);
+  assert.ok(!kept, 'but steering mostly the other way is no drift any more');
 });
 
 test('letting go of drift straightens the car out at once', async () => {
@@ -537,9 +580,12 @@ test('drifting on into a bend the other way sets off the turbo and saves up a ne
   step(sim, 9, THROTTLE | LEFT | DRIFT);
   near(sim._sim_turbo_saved(), saved, 0.1, 'a small correction costs nothing');
   assert.equal(sim._sim_turbo(), 0);
-  sim._sim_place(100, -18, sim._sim_heading(), sim._sim_speed());    // room to go on
   let most = 0;
-  for (let i = 0; i < 175; i++) { sim._sim_step(THROTTLE | LEFT | DRIFT); most = Math.max(most, sim._sim_turbo()); }
+  for (let i = 0; i < 150; i++) {
+    if (Math.abs(sim._sim_z()) > 15) sim._sim_place(100, 0, sim._sim_heading(), sim._sim_speed());    // room to go on
+    sim._sim_step(THROTTLE | LEFT | DRIFT);
+    most = Math.max(most, sim._sim_turbo());
+  }
   near(most, saved, 0.1, 'all of it was set off');
   assert.ok(sim._sim_turbo_saved() > 0, 'and the next is on its way');
 });
@@ -566,7 +612,7 @@ test('holding drift on a straight earns nothing, and weaving there next to nothi
   for (const [speed, ticks] of [[62, 1800], [0, 900], [31, 780]]) {
     const straight = weave(speed, ticks, 0).metres;
     let fired = 0;
-    for (let slide = 40; slide <= 140; slide += 10) for (const gap of [0, 6, 12]) for (const times of [2, 3, 5, Infinity]) {
+    for (let slide = 40; slide <= 200; slide += 10) for (const gap of [0, 6, 12]) for (const times of [2, 3, 5, Infinity]) {
       const { metres, most } = weave(speed, ticks, slide, gap, times);
       if (most > 0.1) fired++;
       assert.ok(metres < straight * 1.01, `${slide} and ${gap} ticks, ${times} times: ${metres} vs ${straight} m`);
@@ -643,7 +689,7 @@ test('a blue mini turbo gives back 40% of the missing nitrous, a purple one 70%'
       if (Math.abs(sim._sim_z()) > 15) sim._sim_place(2000, 0, sim._sim_heading(), sim._sim_speed());
     }
     const before = sim._sim_nitro_left(), saved = sim._sim_turbo_saved();
-    for (let i = 0; i < 60 && !sim._sim_turbo(); i++) sim._sim_step(THROTTLE | then);
+    for (let i = 0; i < 90 && !sim._sim_turbo(); i++) sim._sim_step(THROTTLE | then);
     return { before, saved, after: sim._sim_nitro_left() };
   };
   const [blue, purple] = [sim.tuned('turboBlue'), sim.tuned('turboPurple')];

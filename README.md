@@ -3,6 +3,9 @@
 A small daily time trial for the browser. Everyone races the same track, the best time
 counts, and at 00:00 UTC the leaderboard empties and a new race begins.
 
+The arrow keys or WASD drive, Space drifts, the left Shift key is nitrous and R starts
+over. Letting go of the gas is enough to slow down; ↓ or S brakes harder and reverses.
+
 ## Run it on your computer
 
 ```sh
