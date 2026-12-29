@@ -70,7 +70,7 @@ this build allows. On itch.io, create a new project with these settings:
 |---|---|
 | Kind of project | HTML |
 | Uploads | `dist/daily-race-itch.zip`, with *This file will be played in the browser* ticked |
-| Embed options | *Embed in page*, 1280 × 720, with *Fullscreen button* ticked |
+| Embed options | *Click to launch in fullscreen*: it fills the window, while a frame in the page gets cut off on a small laptop |
 | Mobile friendly | off, as the game needs a keyboard |
 | Cover image | `promo/cover.png` |
 
