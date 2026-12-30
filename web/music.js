@@ -1,16 +1,13 @@
 // The soundtrack: a fast chiptune that loops without a seam. It is played from the
 // notes below the way an old console would, with two pulse waves, a triangle wave
 // for the bass and noise for the drums, so there is no music file to download.
+import { drop, filter, fraction, hiss, hz, make, noteOf, RATE, square, triangle, tune } from './synth.js';
 
-export const RATE = 32000;                  // samples a second
-export const BAR = 1.6;                     // seconds, which makes 150 beats a minute
+const BAR = 1.6;                            // seconds, which makes 150 beats a minute
+export const START = 4 * BAR;               // where to begin: after four quiet bars, when the drums come in
 const BARS = 48, STEPS = 16;                // sixteenth notes in a bar
 
 // ----------------------------------------------------------------------- notes
-
-const NAMES = { C: 0, 'C#': 1, D: 2, 'D#': 3, E: 4, F: 5, 'F#': 6, G: 7, 'G#': 8, A: 9, 'A#': 10, B: 11 };
-const noteOf = (name) => NAMES[name.slice(0, -1)] + 12 * (Number(name.at(-1)) + 1);
-const hz = (note) => 440 * 2 ** ((note - 69) / 12);
 
 // Bass note first, then what the quick broken chords run through.
 const CHORDS = {
@@ -19,13 +16,6 @@ const CHORDS = {
 };
 for (const name in CHORDS) CHORDS[name] = CHORDS[name].map(noteOf);
 
-// Tunes are pairs of a note and its length in steps. A dash is a rest.
-const tune = (text) => {
-  const words = text.trim().split(/\s+/), notes = [];
-  for (let i = 0, at = 0; i < words.length; at += Number(words[i + 1]), i += 2)
-    if (words[i] !== '-') notes.push({ at, note: noteOf(words[i]), steps: Number(words[i + 1]) });
-  return notes;
-};
 const VERSE_TUNE = tune(`
   A4 3 C5 3 E5 2 D5 2 C5 2 D5 4     E5 6 C5 2 A4 4 - 4     A4 3 C5 3 F5 2 E5 2 D5 2 C5 4     D5 6 B4 2 G4 4 - 4
   A4 3 C5 3 E5 2 G5 2 E5 2 D5 4     E5 6 D5 2 C5 4 D5 4    C5 3 A4 3 F5 2 E5 2 D5 2 C5 4     B4 4 E5 4 G#5 4 B5 4`);
@@ -57,65 +47,22 @@ const BASS = { verse: '0-010-010-010-11', chorus: '0010001000100011', bridge: '0
 
 // ------------------------------------------------------------------ sound parts
 
-let seed = 1;
-function noise() {      // -1 to 1, the same every time
-  seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
-  return seed / 2147483648;
-}
-
-// One turn of a sawtooth wave. Rounding off its jump keeps it from sounding harsh.
-function saw(phase, slope) {
-  const value = 2 * phase - 1;
-  if (phase < slope) return value + (phase / slope - 1) ** 2;
-  if (phase > 1 - slope) return value - ((phase - 1) / slope + 1) ** 2;
-  return value;
-}
-
-// A filter whose cutoff, in Hz, can move as the note goes on. `kind` is what it
-// lets through: 0 the lows, 1 a band, 2 the highs.
-function filter(out, count, cutoff, resonance = 0.7, kind = 0) {
-  const damping = 1 / resonance;
-  let a = 0, b = 0, a1 = 0, a2 = 0, a3 = 0;
-  for (let i = 0; i < count; i++) {
-    if (i % 32 === 0) {
-      const g = Math.tan(Math.PI * Math.min(typeof cutoff === 'number' ? cutoff : cutoff(i / RATE), RATE * 0.45) / RATE);
-      a1 = 1 / (1 + g * (g + damping)); a2 = g * a1; a3 = g * a2;
-    }
-    const input = out[i], v3 = input - b, band = a1 * a + a2 * v3, low = b + a2 * a + a3 * v3;
-    a = 2 * band - a; b = 2 * low - b;
-    out[i] = kind === 0 ? low : kind === 1 ? band : input - damping * band - low;
-  }
-}
-
 // A pulse wave, high for `duty` of the time: a quarter sounds round, an eighth thin.
 // Like the old sound chips it has only 16 loudnesses and changes 60 times a second.
 // Long notes start to sing.
 function pulse(out, count, note, duty, decay, hold = 0) {
   let slope = 0, loud = 0;
-  for (let i = 0, phase = 0; i < count; i++, phase = (phase + slope) % 1) {
+  for (let i = 0, phase = 0; i < count; i++, phase = fraction(phase + slope)) {
     const t = i / RATE;
     if (i % Math.round(RATE / 60) === 0) {
       slope = hz(note + 0.2 * Math.sin(38 * t) * Math.min(1, Math.max(0, t - 0.2) * 6)) / RATE;
       loud = Math.round(15 * (hold + (1 - hold) * Math.exp(-t / decay))) / 15;
     }
-    out[i] = loud * (saw(phase, slope) - saw((phase + duty) % 1, slope)) * Math.min(1, i / 40, (count - i) / 120);
+    out[i] = loud * square(phase, slope, duty) * Math.min(1, i / 40, (count - i) / 120);
   }
 }
 
 function drumKit() {
-  const make = (seconds, value) => {
-    const out = new Float32Array(Math.round(seconds * RATE));
-    for (let i = 0; i < out.length; i++) out[i] = value(i / RATE) * Math.min(1, (out.length - i) / 200);
-    return out;
-  };
-  // A tone that drops fast. `sum` is how far the wave has come after t seconds.
-  const drop = (low, high, time) => (t) => Math.sin(2 * Math.PI * (low * t + high * time * (1 - Math.exp(-t / time))));
-  const hiss = (seconds, low, high, decay) => {
-    const out = make(seconds, (t) => noise() * Math.exp(-t / decay));
-    filter(out, out.length, high);
-    filter(out, out.length, low, 0.7, 2);
-    return out;
-  };
   const kick = drop(50, 190, 0.028), body = drop(190, 160, 0.02), wires = hiss(0.2, 1200, 7000, 0.055);
   return {
     kick: make(0.25, (t) => Math.tanh(2.2 * kick(t) * Math.exp(-t / 0.1))),
@@ -166,7 +113,7 @@ export function renderMusic() {
       pulse(voice, count, note, 0.5, 0.3, 0.4);
       filter(voice, count, 900);
       for (let i = 0; i < count; i++)
-        voice[i] = (0.35 * voice[i] + 1 - 4 * Math.abs((i * slope + 0.25) % 1 - 0.5)) * Math.min(1, i / 60, (count - i) / 200);
+        voice[i] = (0.35 * voice[i] + triangle(i * slope)) * Math.min(1, i / 60, (count - i) / 200);
       put(bar, k, voice, 0.26, 0, count);
     }
 

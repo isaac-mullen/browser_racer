@@ -55,6 +55,7 @@ EXPORT double sim_pitch() { return track.place(run.car.pos, run.nearest).pitch; 
 EXPORT double sim_beside() { return track.beside(run.car.pos, run.nearest); }
 EXPORT int sim_segment() { return run.nearest; }
 EXPORT double sim_off_road() { return run.car.offRoad; }
+EXPORT int sim_on_road() { return run.car.offRoad <= (track.wayOf(run.nearest).dirt ? tuning.dirt : 0); }
 EXPORT int sim_drifting() { return run.car.side; }
 EXPORT double sim_turbo_saved() { return run.car.turboSaved(tuning); }
 EXPORT double sim_turbo() { return run.car.turbo; }
@@ -74,8 +75,16 @@ EXPORT int sim_line_count() { return (int)track.line.size(); }
 EXPORT double sim_line_x(int i) { return track.line[i].x; }
 EXPORT double sim_line_z(int i) { return track.line[i].z; }
 EXPORT double sim_line_height(int i) { return track.height[i]; }
-EXPORT double sim_rail(int i) { return track.rail[i]; }
+EXPORT double sim_rail(int i, int side) { return track.rail[side][i]; }   // 0 left, 1 right
 EXPORT int sim_bridge(int i) { return track.bridge[i]; }
+EXPORT int sim_tunnel(int i) { return track.tunnel[i]; }
+EXPORT int sim_way(int i) { return track.way[i]; }
+EXPORT int sim_way_count() { return (int)track.ways.size(); }
+EXPORT int sim_way_first(int w) { return track.ways[w].first; }
+EXPORT int sim_way_last(int w) { return track.ways[w].last; }
+EXPORT int sim_way_from(int w) { return track.ways[w].from; }
+EXPORT int sim_way_to(int w) { return track.ways[w].to; }
+EXPORT double sim_way_half_width(int w) { return track.halfWidth - track.ways[w].narrower; }
 EXPORT int sim_gate_segment(int i) { return track.gates[i].segment; }
 EXPORT double sim_gate_reach(int i) { return track.gates[i].halfWidth; }
 EXPORT int sim_gate_count() { return (int)track.gates.size(); }

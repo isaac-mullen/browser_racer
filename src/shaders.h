@@ -23,8 +23,8 @@ void main() { gl_FragColor = color * colDiffuse; })";
 uniform vec3 light;         // from the sky
 uniform vec3 left, right;   // from the lamps
 uniform vec3 car, nose, wing;   // where it is, and the ways its front and its right side point
-vec3 lightAt(vec3 p, float sky, vec2 lamps) {
-    vec3 lit = light * sky + left * min(lamps.x, 1.0) + right * min(lamps.y, 1.0);
+vec3 lightAt(float sky, vec2 lamps) { return light * sky + left * min(lamps.x, 1.0) + right * min(lamps.y, 1.0); }
+vec3 withBeam(vec3 p, vec3 lit) {
     p -= car;
     float ahead = dot(p, nose), side = abs(dot(p, wing));
     float beam = 0.6 * smoothstep(1.0, 9.0, ahead) * (1.0 - smoothstep(15.0, 62.0, ahead))
@@ -36,7 +36,8 @@ vec3 lightAt(vec3 p, float sky, vec2 lamps) {
 // How much of a thing the haze swallows, by its distance in metres.
 #define HAZE R"(
 uniform vec3 haze;
-float hazeAt(float away) { away /= 260.0; return 1.0 - exp(-away * away); }
+uniform float depth;    // metres, where two thirds are gone
+float hazeAt(float away) { away /= depth; return 1.0 - exp(-away * away); }
 )"
 
 // The ground is drawn in blocks of a quarter of a metre, so it turns chunky up
@@ -51,32 +52,37 @@ uniform mat4 mvp;
 varying vec3 spot;      // where it is in the world
 varying vec3 normal;    // and which way it faces
 varying vec2 road;      // metres right of the centreline, and along it
-varying vec3 tag;       // what this is: see world.cpp
+varying vec4 tag;       // more about it: see tags.h
 void main() {
     spot = vertexPosition;
     normal = vertexNormal;
     road = vertexTexCoord;
-    tag = vertexColor.rgb;
+    tag = vertexColor;
     gl_Position = mvp * vec4(vertexPosition, 1.0);
     // It counts as a little further away than it is, 3 metres in a hundred, so that
     // flat pictures of things standing on it do not sink in.
     gl_Position.z += 0.09;
 })";
 
-inline const char* GROUND_FRAGMENT = R"(#version 100
+// Everything the ground can be made of has a small shader of its own, which is a paint()
+// between these two pieces. A single one for all of it would be slow: some computers work
+// out every part of a shader for every pixel, needed or not.
+#define GROUND_HEAD R"(#version 100
 precision highp float;
 varying vec3 spot;
 varying vec3 normal;
 varying vec2 road;
-varying vec3 tag;
-uniform sampler2D texture0;     // details of the pavement
-uniform sampler2D texture1;     // details of the road
+varying vec4 tag;
 uniform vec3 eye;
 uniform float focal;
 uniform float halfWidth;
-uniform float clock;            // seconds, for the water
+uniform float clock;    // seconds, for the water
 )" LIGHTING HAZE R"(
-float row;      // metres of ground that one row of pixels covers here
+vec3 c;                 // the colour of the ground
+float shine = 0.0;      // how much of it is light of its own
+vec2 lamps = vec2(0.0); // how much falls on it from the street lamps on the left and right
+float away;             // metres to the eye
+float column, row;      // metres of ground that one column and one row of pixels cover here
 float shown(float size) { return clamp(2.0 - row / size, 0.0, 1.0); }
 float stripe(float x, float size) { return mix(0.5, mod(floor(x / size), 2.0), shown(size)); }
 
@@ -88,6 +94,88 @@ vec3 detail(sampler2D tile, vec2 at, vec3 base) {
 // A different number from 0 to 1 for each square.
 float chance(vec2 square) { return fract(sin(dot(mod(square, 511.0), vec2(12.9898, 78.233))) * 43758.5453); }
 
+// The floor of the deep woods, or stony ground up in the mountains.
+vec3 wilds(vec2 at, float grass) {
+    vec3 c = mix(vec3(0.34, 0.35, 0.42), vec3(0.17, 0.27, 0.27), grass);
+    c *= mix(1.0, mix(0.8, 1.12, step(0.5, chance(floor(at / 2.5)))), shown(2.5));
+    float bit = chance(floor(at * vec2(3.0, 2.0)));
+    c = mix(c, mix(vec3(0.5, 0.5, 0.58), vec3(0.28, 0.42, 0.36), grass), step(0.86, bit) * shown(0.5));
+    return mix(c, c * 0.6, step(bit, 0.08) * shown(0.5));
+}
+
+// Slopes facing the moon are lighter.
+float slope() { return 0.7 + 0.3 * normal.y + 0.4 * normal.x; }
+
+// The light under a street lamp. They stand as world.cpp placed them: on
+// alternate sides, 32 metres apart, leaning over the edge of the road.
+float pool(float side, float shift) {
+    vec2 d = vec2(road.x - side * (halfWidth + 0.75), mod(road.y + shift, 64.0) - 32.0) / 14.0;
+    float near = max(0.0, 1.0 - dot(d, d));
+    return near * near;
+}
+void lightStreet() { if (tag.r > 0.5) lamps = 0.75 * vec2(pool(-1.0, 0.0), pool(1.0, 32.0)); }
+)"
+
+#define GROUND_TAIL R"(
+void main() {
+    away = length(spot - eye), column = away / focal;
+    row = away * column / max(abs(dot(eye - spot, normal)), 0.05);
+    paint();
+    vec3 lit = lightAt(1.0, lamps), murk = haze;
+    // A tunnel has nothing to see by but its own lamps, 16 metres apart as rock.cpp placed them.
+    if (tag.a < 0.5) {
+        float near = (mod(road.y, 16.0) - 8.0) / 8.0;
+        lit = vec3(1.0, 0.68, 0.36) * (1.15 - 0.6 * near * near), murk = vec3(0.27, 0.15, 0.1);
+    }
+    c *= mix(withBeam(spot, lit), vec3(1.0), shine);
+    gl_FragColor = vec4(mix(c, murk, hazeAt(away) * (1.0 - 0.6 * shine)), 1.0);
+})"
+
+// Concrete in blocks, and the walls and lamps of a tunnel.
+inline const char* STONE_FRAGMENT = GROUND_HEAD R"(
+void paint() {
+    c = mix(vec3(0.17, 0.17, 0.25), vec3(0.62, 0.62, 0.72), tag.g);
+    c *= mix(1.0, 0.7, (1.0 - step(0.4, mod(road.y, 8.0))) * shown(1.0));
+    if (tag.a < 0.5 && tag.g > 0.95) c = vec3(1.0, 0.9, 0.65), shine = 1.0;
+})" GROUND_TAIL;
+
+inline const char* TARMAC_FRAGMENT = GROUND_HEAD R"(
+uniform sampler2D texture1;     // its details
+void paint() {
+    const vec3 KERB_A = vec3(0.8, 0.8, 0.86), KERB_B = vec3(0.62, 0.62, 0.7);      // pale, to show where the road ends
+    const vec3 ROAD_A = vec3(0.3, 0.3, 0.37), ROAD_B = vec3(0.25, 0.25, 0.32);
+    const vec3 WHITE = vec3(0.933, 0.933, 0.867), YELLOW = vec3(1.0, 0.8, 0.13), BLACK = vec3(0.1, 0.08, 0.16);
+    float side = abs(floor(road.x * 4.0) / 4.0 + 0.125);
+    if (side > halfWidth) {                             // kerb, striped in corners
+        c = tag.g > 0.5 ? mix(BLACK, YELLOW, stripe(road.y, 3.0)) : mix(KERB_B, KERB_A, stripe(road.y, 3.0));
+        shine = tag.g > 0.5 ? 0.6 : 0.0;
+        if (side > halfWidth + 0.5) c *= 0.75;
+    } else {
+        c = detail(texture1, road, mix(ROAD_A, ROAD_B, stripe(road.y, 8.0)));
+        if (abs(road.x) < max(0.25, column * 1.1) * 0.5) {
+            float line = mix(0.3, step(mod(road.y, 12.0), 4.0), shown(5.0));
+            c = mix(c, WHITE, line);
+            shine = 0.35 * line;
+        }
+    }
+    lightStreet();
+})" GROUND_TAIL;
+
+// A dirt road with ruts and a ragged edge.
+inline const char* DIRT_FRAGMENT = GROUND_HEAD R"(
+void paint() {
+    float rim = abs(floor(road.x * 4.0) / 4.0 + 0.125) - halfWidth, rut = min(abs(rim + 1.75), abs(rim + 4.0));
+    c = mix(vec3(0.45, 0.36, 0.33), vec3(0.37, 0.29, 0.29), stripe(road.y, 8.0));
+    c *= mix(1.0, 0.72, step(rut, 0.4) * shown(0.6));
+    float bit = chance(floor(road * vec2(4.0, 2.0)));
+    c = mix(c, vec3(0.6, 0.55, 0.55), step(0.965, bit) * shown(0.4));
+    if (rim > 0.75 - 1.3 * chance(vec2(floor(road.y), sign(road.x)))) c = wilds(spot.xz, 1.0);
+})" GROUND_TAIL;
+
+// Pavement and open ground in squares, grass between the trees, and walls of stone blocks.
+inline const char* TOWN_FRAGMENT = GROUND_HEAD R"(
+uniform sampler2D texture0;     // details of the pavement
+
 // Rough grass in three shades, with a flower here and there.
 vec3 meadow(vec2 at) {
     const vec3 A = vec3(0.26, 0.44, 0.42), B = vec3(0.2, 0.36, 0.38), C = vec3(0.36, 0.56, 0.48);
@@ -97,61 +185,70 @@ vec3 meadow(vec2 at) {
     return mix(c, vec3(0.95, 0.7, 0.9), step(0.996, tuft) * shown(0.4));
 }
 
-// The light under a street lamp. They stand as world.cpp placed them: on
-// alternate sides, 32 metres apart, leaning over the edge of the road.
-float pool(float side, float shift) {
-    vec2 d = vec2(road.x - side * (halfWidth + 0.75), mod(road.y + shift, 64.0) - 32.0) / 14.0;
-    float near = max(0.0, 1.0 - dot(d, d));
-    return near * near;
+void paint() {
+    const vec3 STONE_A = vec3(0.467, 0.467, 0.533), STONE_B = vec3(0.4, 0.4, 0.467);
+    bool open = tag.b < 0.5;
+    vec2 at = open ? spot.xz : road;
+    float dark = open ? abs(stripe(at.x, 12.0) - stripe(at.y, 12.0)) : stripe(at.y, 8.0);
+    if (normal.y < 0.75) {                              // too steep for pavement
+        float layer = floor(spot.y / 0.9), block = floor(at.y / 1.8 + 0.5 * mod(layer, 2.0));
+        c = mix(vec3(0.33, 0.35, 0.44), vec3(0.45, 0.47, 0.56), mix(0.5, chance(vec2(block, layer)), shown(1.2)));
+        c *= mix(1.0, 0.6, step(fract(spot.y / 0.9), 0.2) * shown(0.5));
+    } else c = tag.g > 0.5 ? meadow(spot.xz) : detail(texture0, at, mix(STONE_A, STONE_B, dark));
+    c *= slope();
+    lightStreet();
+})" GROUND_TAIL;
+
+// Out of town: rock where it is steep.
+inline const char* WILD_FRAGMENT = GROUND_HEAD R"(
+// Bare rock in uneven layers, each broken into blocks.
+vec3 rock(float grass) {
+    float run = abs(normal.x) > abs(normal.z) ? spot.z : spot.x;
+    float up = spot.y + 0.16 * run + 2.2 * chance(vec2(floor(run / 7.0), 21.0));     // broken and shifted here and there
+    float layer = floor(up / 1.5), wide = 2.5 + 4.0 * chance(vec2(layer, 5.0));
+    float block = floor(run / wide + chance(vec2(layer, 17.0)));
+    float shade = mix(0.5, 0.62 * chance(vec2(layer, 3.0)) + 0.38 * chance(vec2(block, layer)), shown(1.5));
+    vec3 c = mix(vec3(0.25, 0.25, 0.33), vec3(0.47, 0.46, 0.55), shade);
+    c *= mix(1.0, 0.68, step(fract(up / 1.5), 0.17) * shown(0.5));
+    return mix(c, vec3(0.2, 0.33, 0.31), step(0.8, chance(vec2(block, layer + 40.0))) * grass * shown(1.5));     // moss
 }
 
-void main() {
-    vec2 ground = spot.xz;
-    float away = length(spot - eye), column = away / focal;
-    row = away * column / max(abs(dot(eye - spot, normal)), 0.05);
-    float across = floor(road.x * 4.0) / 4.0 + 0.125, side = abs(across);
+void paint() {
+    c = (normal.y < 0.72 ? rock(tag.g) : wilds(spot.xz, tag.g)) * slope();
+    lightStreet();
+})" GROUND_TAIL;
 
-    const vec3 STONE_A = vec3(0.467, 0.467, 0.533), STONE_B = vec3(0.4, 0.4, 0.467);
-    const vec3 KERB_A = vec3(0.8, 0.8, 0.86), KERB_B = vec3(0.62, 0.62, 0.7);      // pale, to show where the road ends
-    const vec3 ROAD_A = vec3(0.3, 0.3, 0.37), ROAD_B = vec3(0.25, 0.25, 0.32);
-    const vec3 WHITE = vec3(0.933, 0.933, 0.867), YELLOW = vec3(1.0, 0.8, 0.13), BLACK = vec3(0.1, 0.08, 0.16);
-    vec3 c;
-    float shine = 0.0;                                  // how much of it is light of its own
-    if (tag.b > 0.75) {                                 // concrete, in blocks
-        c = mix(vec3(0.17, 0.17, 0.25), vec3(0.62, 0.62, 0.72), tag.g);
-        c *= mix(1.0, 0.7, (1.0 - step(0.4, mod(road.y, 8.0))) * shown(1.0));
-    } else if (tag.b > 0.25) {                          // water, with the lights of the city on it
-        vec2 at = ground;
-        float glint = chance(floor(at) + floor(clock * 1.5 + 3.0 * chance(floor(at) + 7.0)));
-        shine = step(0.92, glint) * shown(1.2);
-        c = mix(vec3(0.16, 0.26, 0.42), mix(left, right, step(0.96, glint)), 0.75 * shine);
-    } else if (tag.r < 0.75) {
-        bool open = tag.r < 0.25;                       // open ground in squares, or the pavement along the road
-        vec2 at = open ? ground : road;
-        float dark = open ? abs(stripe(at.x, 12.0) - stripe(at.y, 12.0)) : stripe(at.y, 8.0);
-        if (normal.y < 0.75) {                          // too steep for that: a wall of stone blocks
-            float layer = floor(spot.y / 0.9), block = floor(at.y / 1.8 + 0.5 * mod(layer, 2.0));
-            c = mix(vec3(0.33, 0.35, 0.44), vec3(0.45, 0.47, 0.56), mix(0.5, chance(vec2(block, layer)), shown(1.2)));
-            c *= mix(1.0, 0.6, step(fract(spot.y / 0.9), 0.2) * shown(0.5));
-        } else c = tag.g > 0.5 ? meadow(ground) : detail(texture0, at, mix(STONE_A, STONE_B, dark));
-        c *= 0.7 + 0.3 * normal.y + 0.4 * normal.x;   // slopes facing the moon are lighter
-    } else if (side > halfWidth) {                      // kerb, striped in corners
-        c = tag.g > 0.5 ? mix(BLACK, YELLOW, stripe(road.y, 3.0)) : mix(KERB_B, KERB_A, stripe(road.y, 3.0));
-        shine = tag.g > 0.5 ? 0.6 : 0.0;
-        if (side > halfWidth + 0.5) c *= 0.75;
-    } else {
-        c = detail(texture1, road, mix(ROAD_A, ROAD_B, stripe(road.y, 8.0)));
-        if (abs(road.x) < max(0.25, column * 1.1) * 0.5) {
-            float paint = mix(0.3, step(mod(road.y, 12.0), 4.0), shown(5.0));
-            c = mix(c, WHITE, paint);
-            shine = 0.35 * paint;
-        }
-    }
+// A river, with the lights of the city on it.
+inline const char* RIVER_FRAGMENT = GROUND_HEAD R"(
+void paint() {
+    vec2 square = floor(spot.xz);
+    float glint = chance(square + floor(clock * 1.5 + 3.0 * chance(square + 7.0)));
+    shine = step(0.92, glint) * shown(1.2);
+    c = mix(vec3(0.16, 0.26, 0.42), mix(left, right, step(0.96, glint)), 0.75 * shine);
+})" GROUND_TAIL;
 
-    vec2 lamps = tag.r > 0.25 ? 0.75 * vec2(pool(-1.0, 0.0), pool(1.0, 32.0)) : vec2(0.0);
-    c *= mix(lightAt(spot, 1.0, lamps), vec3(1.0), shine);
-    gl_FragColor = vec4(mix(c, haze, hazeAt(away) * (1.0 - 0.6 * shine)), 1.0);
-})";
+// The open sea. What glints on it is in squares that are as large as one row of pixels is
+// deep, which makes them wide and flat, and most of it lies below the moon and the city.
+inline const char* SEA_FRAGMENT = GROUND_HEAD R"(
+uniform vec2 moon, city;        // the ways to the moon and to the lights across the water
+uniform vec3 moonlight;
+void paint() {
+    vec2 way = normalize(spot.xz - eye.xz);
+    float size = exp2(ceil(log2(max(row, 0.7))));
+    vec2 square = floor(spot.xz / size);
+    float glint = chance(square + floor(clock * 1.2 + 4.0 * chance(square + 7.0)));
+    float below = pow(max(dot(way, moon), 0.0), 90.0), lights = pow(max(dot(way, city), 0.0), 24.0);
+    float swell = chance(floor(vec2(spot.x + spot.z * 0.4, spot.z - spot.x * 0.4) / (size * vec2(3.0, 1.0))) + floor(clock * 0.7));
+    c = mix(vec3(0.09, 0.17, 0.33), vec3(0.14, 0.25, 0.42), step(0.55, swell));
+    shine = step(1.0 - 0.012 - 0.5 * below - 0.1 * lights, glint);
+    c = mix(c, below > lights * 0.4 ? moonlight : mix(left, right, step(0.5, chance(square + 3.0))), 0.8 * shine);
+    // Surf, where the land begins.
+    float surf = road.x + 9.0 + 3.0 * sin(clock * 0.8 + road.y * 0.05);
+    float foam = step(abs(surf), 5.0) * step(0.35, chance(floor(spot.xz / max(size, 1.5)) + floor(clock * 0.9)));
+    shine = max(shine, 0.3 * foam);
+    c = mix(c, vec3(0.6, 0.72, 0.85), 0.7 * foam);
+    away *= 0.3;                // the haze leaves it to be seen as far as the horizon
+})" GROUND_TAIL;
 
 // Pictures from the sprite sheet, standing in the world. Pixels that are three
 // quarters opaque shine by themselves. The colour of a corner says how it is lit:
@@ -171,7 +268,7 @@ varying float carries;
 varying vec3 fog;
 void main() {
     at = vertexTexCoord;
-    lit = lightAt(vertexPosition, vertexColor.g, vertexColor.ra);
+    lit = withBeam(vertexPosition, lightAt(vertexColor.g, vertexColor.ra));
     faded = hazeAt(length(vertexPosition - eye));
     fog = haze;
     carries = vertexColor.b;

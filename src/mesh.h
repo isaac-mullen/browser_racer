@@ -27,10 +27,11 @@ public:
             for (const Vector3 p : {c[0], c[i - 1], c[i]}) vertex(p, color);
     }
 
-    // Replaces whatever `mesh` held before.
+    // Replaces whatever `mesh` held before. Without any triangles that leaves it empty.
     void upload(Mesh& mesh) {
         if (mesh.vertexCount) UnloadMesh(mesh);
         mesh = {};
+        if (points.empty()) return;
         mesh.vertexCount = (int)points.size();
         mesh.triangleCount = mesh.vertexCount / 3;
         const auto give = [](auto*& to, const auto& from) {

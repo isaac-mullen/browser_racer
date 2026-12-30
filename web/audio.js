@@ -1,9 +1,7 @@
-// The sound of the game: arcade music, and a car that hums more than it roars. All
-// of it is made from scratch.
-import { BAR } from './music.js';
+// The sound of the game: music, and a car that hums more than it roars. All of it is
+// made from scratch.
 import { flash, storage } from './page.js';
 
-const BEAT_ENTERS = 4 * BAR;     // seconds into the music, after four quiet bars
 const MODES = ['Sound on', 'Music off', 'Sound off'];
 export const LEVELS = { music: 0.36, engine: 0.045, tyres: 0.32, nitrous: 0.135, turbo: 0.13, lights: 0.16 };
 
@@ -186,9 +184,9 @@ export function lights(context, _, out) {
 }
 
 // Muffled at the start line, as if from next door, until the car sets off.
-export function music(context, { music: buffer }, out) {
+export function music(context, { music: { buffer, start } }, out) {
   const tone = new BiquadFilterNode(context, { type: 'lowpass', frequency: 600 }), level = new GainNode(context, { gain: 0 });
-  connect(playLoop(context, buffer, BEAT_ENTERS), tone, level, out);
+  connect(playLoop(context, buffer, start), tone, level, out);
   level.gain.setTargetAtTime(1, context.currentTime, 0.4);
   return ({ driving }, now) => tone.frequency.setTargetAtTime(driving ? 11000 : 600, now, driving ? 0.15 : 0.3);
 }
@@ -198,25 +196,26 @@ const CAR = { engine, tyres, nitrous, turbo, lights };
 export function createSound() {
   let { mode } = storage.get('sound');
   if (![0, 1, 2].includes(mode)) mode = 0;
-  let context, master, asked = false;
+  let context, master, track, asked = false;
   const sounds = {}, channels = {}, updates = {};
 
   // The music takes a moment to make, so that starts early and in the background.
   function prepare() {
-    if (asked || mode !== 0) return;
+    if (asked || !track || mode !== 0) return;
     asked = true;
     const worker = new Worker(new URL('music-worker.js', import.meta.url), { type: 'module' });
-    worker.onmessage = async ({ data: { rate, ears } }) => {
+    worker.onmessage = async ({ data: { rate, start, ears } }) => {
       worker.terminate();     // it needed a lot of memory
       const length = ears[0].length, buffer = new AudioBuffer({ numberOfChannels: 2, length, sampleRate: rate });
-      // It is 20 MB, so it goes over in pieces to not hold up a frame.
+      // It is up to 30 MB, so it goes over in pieces to not hold up a frame.
       for (let at = 0; at < length; at += 5e5) {
         ears.forEach((ear, side) => buffer.copyToChannel(ear.subarray(at, at + 5e5), side, at));
         await new Promise((done) => { setTimeout(done); });
       }
-      sounds.music = buffer;
+      sounds.music = { buffer, start };
       if (context) begin('music', music);
     };
+    worker.postMessage(track);
   }
 
   function begin(name, play) {
@@ -244,8 +243,8 @@ export function createSound() {
   }
 
   // Sound is an extra: if a browser cannot make any, the race goes on in silence.
-  const attempt = (action) => () => {
-    try { action(); } catch (error) { console.warn('No sound:', error); mode = 2; }
+  const attempt = (action) => (...values) => {
+    try { action(...values); } catch (error) { console.warn('No sound:', error); mode = 2; }
   };
 
   // Browsers only allow sound once the player has pressed something, and do not
@@ -258,10 +257,11 @@ export function createSound() {
 
   addEventListener('pointerdown', wake);
   document.addEventListener('visibilitychange', setLevels);
-  attempt(prepare)();
 
   return {
     wake,
+    // Tells which track is up, and so which song to play.
+    prepare: attempt((name) => { track = name; prepare(); }),
     next: attempt(() => {
       mode = (mode + 1) % MODES.length;
       storage.set('sound', { mode });

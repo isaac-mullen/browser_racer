@@ -56,8 +56,13 @@ const places = { 'this computer': thisComputer };
 if (existsSync(wrangler)) places.Cloudflare = cloudflare;
 else test('on Cloudflare', { skip: 'wrangler is not installed, see "Put it online" in the README' }, () => {});
 
-const sim = await newSim(tracks[0].text), laps = {};
-const lap = (pace) => laps[pace] ??= drive(sim, { pace });
+// A lap of the track that is up at some time.
+const sims = {}, laps = {};
+for (const { name, text } of tracks) sims[name] = await newSim(text);
+const lapAt = (time, pace) => {
+  const { name } = raceAt(time, tracks).track;
+  return laps[`${name} ${pace}`] ??= drive(sims[name], { pace });
+};
 
 for (const [place, start] of Object.entries(places)) {
   // Each test has a day of its own, so it finds an empty board.
@@ -70,7 +75,7 @@ for (const [place, start] of Object.entries(places)) {
   });
   after(() => server?.stop());
 
-  const race = () => raceAt(clock.now, tracks).race;
+  const race = () => raceAt(clock.now, tracks).race, lap = (pace) => lapAt(clock.now, pace);
   const send = (path, options) => fetch(server.url + path, { method: 'POST', ...options, headers: { origin: server.page, 'x-time': clock.now, ...options?.headers } });
   const ask = async (path, question) => {
     const response = await send(path, { body: JSON.stringify(question) }), { now, ...answer } = await response.json();
@@ -168,7 +173,7 @@ for (const [place, start] of Object.entries(places)) {
     assert.equal(answer.status, 409);
     assert.equal(answer.race, race(), 'and the page learns that a new day has begun');
     assert.deepEqual(await board(1), { status: 200, race: race(), total: 0, you: 0, rows: [] });
-    assert.equal((await submit(1, run)).status, 200);
+    assert.equal((await submit(1, lap(0.9))).status, 200);
   });
 
   on('one address can only ask so much in a minute', async () => {
@@ -262,7 +267,7 @@ test('a long board gives the first hundred and everyone around you', () => {
 
 test('a row deleted by hand is gone from the board a minute later', async (t) => {
   const { url, clock } = await serve(t), ask = async (path, question) => (await fetch(url + path, { method: 'POST', body: JSON.stringify(question) })).json();
-  await ask('/api/run', { race: raceAt(clock.now, tracks).race, player: id(1), name: 'Rude', inputs: base64(lap(0.9).inputs) });
+  await ask('/api/run', { race: raceAt(clock.now, tracks).race, player: id(1), name: 'Rude', inputs: base64(lapAt(clock.now, 0.9).inputs) });
   const file = new DatabaseSync(join(folder, `${t.name}.db`));
   file.exec("DELETE FROM scores WHERE name = 'Rude'");
   file.close();
@@ -295,6 +300,6 @@ test('a whole block of addresses counts as one, and a failing storage saves noth
   assert.equal(await status('203.0.113.7'), 429);
   assert.equal(await status('203.0.113.8'), 200);
   broken = true;
-  const run = { race: raceAt(Date.now(), tracks).race, player: id(1), name: 'A', inputs: base64(lap(0.9).inputs) };
+  const run = { race: raceAt(Date.now(), tracks).race, player: id(1), name: 'A', inputs: base64(lapAt(Date.now(), 0.9).inputs) };
   await assert.rejects(answer(new Request('http://x/api/run', { method: 'POST', body: JSON.stringify(run) }), '203.0.113.9'), /full/);
 });

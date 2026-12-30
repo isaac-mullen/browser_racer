@@ -25,15 +25,34 @@ export async function newSim(trackText) {
 
 const wrap = (angle) => Math.atan2(Math.sin(angle), Math.cos(angle));
 
+// The points of the line that lead from the start to the finish: the main road, or a
+// branch instead of it wherever `ways` names one, counting from 1.
+export function route(sim, ways = []) {
+  const points = [];
+  let i = 0;
+  for (const way of [...ways].sort((a, b) => a - b)) {
+    while (i < sim._sim_way_from(way)) points.push(i++);
+    for (i = sim._sim_way_first(way); i < sim._sim_way_last(way);) points.push(i++);
+    i = sim._sim_way_to(way);
+  }
+  while (i <= sim._sim_way_last(0)) points.push(i++);
+  return points;
+}
+
+// Every choice of branches that a driver has.
+export const choices = (sim) => Array.from({ length: 2 ** (sim._sim_way_count() - 1) }, (_, bits) =>
+  Array.from({ length: sim._sim_way_count() - 1 }, (_, i) => i + 1).filter((way) => bits >> way - 1 & 1));
+
 // Returns { inputs, timeMs, ... }. timeMs is -1 if it gave up.
 // `pace` scales how much of the available cornering grip it dares to use, and
 // `drift` has it hold the drift key through every corner that needs slowing for.
 // `nitro` has it fire nitrous whenever the road is clear for a good way ahead. It lets go when
 // the tank is empty, as holding on would keep it empty, and starts again from a third.
-// `start` is how many seconds before the start it steps on the gas.
-export function drive(sim, { pace = 0.9, drift = false, nitro = false, start = 0, maxTicks = 300 * 120, onTick } = {}) {
-  const line = Array.from({ length: sim._sim_line_count() }, (_, i) =>
-    ({ x: sim._sim_line_x(i), z: sim._sim_line_z(i) }));
+// `start` is how many seconds before the start it steps on the gas, and `ways` are the
+// branches it takes.
+export function drive(sim, { pace = 0.9, drift = false, nitro = false, start = 0, ways = [], maxTicks = 300 * 120, onTick } = {}) {
+  const points = route(sim, ways), place = new Map(points.map((point, i) => [point, i]));
+  const line = points.map((i) => ({ x: sim._sim_line_x(i), z: sim._sim_line_z(i) }));
   const gap = line.map((p, i) => i ? Math.hypot(p.x - line[i - 1].x, p.z - line[i - 1].z) : 0);
   const cornering = sim.tuned('cornering') * (drift ? sim.tuned('driftTurn') : 1);
   const braking = sim.tuned('brake') * 0.75, topSpeed = sim.tuned('topSpeed');
@@ -57,8 +76,9 @@ export function drive(sim, { pace = 0.9, drift = false, nitro = false, start = 0
   while (!sim._sim_finished() && inputs.length < maxTicks) {
     const x = sim._sim_x(), z = sim._sim_z(), speed = sim._sim_speed();
     const away = (i) => Math.hypot(line[i].x - x, line[i].z - z);
-    near = sim._sim_segment();
-    if (away(near + 1) < away(near)) near++;
+    // Where a branch begins or ends it can still count as being on the other road.
+    near = place.get(sim._sim_segment()) ?? near;
+    while (near + 1 < line.length && away(near + 1) < away(near)) near++;
 
     let aim = near, ahead = 0;
     while (aim + 1 < line.length && ahead < 5 + speed * 0.22) ahead += gap[++aim];
@@ -77,7 +97,7 @@ export function drive(sim, { pace = 0.9, drift = false, nitro = false, start = 0
     sim._sim_step(input);
     inputs.push(input);
     fastest = Math.max(fastest, speed);
-    if (sim._sim_off_road() > 0) offRoadTicks++;
+    if (!sim._sim_on_road()) offRoadTicks++;
     onTick?.(input);
   }
   return {
@@ -87,31 +107,52 @@ export function drive(sim, { pace = 0.9, drift = false, nitro = false, start = 0
   };
 }
 
-// Looks for places where driving straight across the city from one part of the road
-// to a later one would beat following it, with no checkpoint in between to stop that.
-// Returns them as { from, to, gain }, in metres along the road and seconds.
+// Looks for places where driving straight across country from one part of the road to
+// another would beat every way of following it, with no checkpoint in between to stop that.
+// Returns them as { from, to, gain }, in metres along the road or its branch, and seconds.
 export function shortcuts(sim) {
-  const count = sim._sim_line_count() - 1, at = new Float64Array(count).fill(NaN);
-  let ticks = 0;
-  drive(sim, { drift: true, onTick() { at[sim._sim_segment()] = ++ticks / 120; } });
-  const heading = (i) => Math.atan2(sim._sim_line_z(i + 1) - sim._sim_line_z(i), sim._sim_line_x(i + 1) - sim._sim_line_x(i));
-  const ground = (i) => at[i] > 0 && sim._sim_rail(i) === 0;
   const gates = Array.from({ length: sim._sim_gate_count() }, (_, i) => sim._sim_gate_segment(i));
+  // For every point the shortest time since the checkpoint before it and to the one after it.
+  const parts = gates.map(() => ({ points: new Set(), whole: Infinity })), since = [], until = [];
+  for (const ways of choices(sim)) {
+    const at = [], points = route(sim, ways);
+    let ticks = 0;
+    drive(sim, { drift: true, ways, onTick() { at[sim._sim_segment()] = ++ticks / 120; } });
+    parts.forEach((part, n) => {
+      const first = n ? gates[n - 1] : 1;
+      part.whole = Math.min(part.whole, at[gates[n]] - at[first]);
+      for (const i of points.slice(points.indexOf(first), points.indexOf(gates[n]))) if (at[i] > 0) {
+        part.points.add(i);
+        since[i] = Math.min(since[i] ?? Infinity, at[i] - at[first]);
+        until[i] = Math.min(until[i] ?? Infinity, at[gates[n]] - at[i]);
+      }
+    });
+  }
+
+  const x = (i) => sim._sim_line_x(i), z = (i) => sim._sim_line_z(i);
+  const heading = (i) => Math.atan2(z(i + 1) - z(i), x(i + 1) - x(i));
+  // Metres from one point to a later one by road, if there is one.
+  const byRoad = (i, j) => {
+    const [a, b] = [sim._sim_way(i), sim._sim_way(j)];
+    if (a === b) return 2 * (j - i);
+    const out = a ? sim._sim_way_last(a) - i : -i, back = b ? j - sim._sim_way_first(b) : j;
+    const metres = 2 * (out + back + (b ? sim._sim_way_from(b) : 0) - (a ? sim._sim_way_to(a) : 0));
+    return a && b || (a ? j >= sim._sim_way_to(a) : i <= sim._sim_way_from(b)) ? metres : Infinity;
+  };
+  const name = (i) => sim._sim_way(i) ? `${2 * (i - sim._sim_way_first(sim._sim_way(i)))} on branch ${sim._sim_way(i)}` : 2 * i;
   const found = [];
-  let from = 1;
-  for (const gate of gates) {
-    for (let i = from; i < gate; i++) for (let j = i + 8; j <= gate && ground(i); j++) {
-      if (!ground(j)) continue;
-      const x = sim._sim_line_x(j) - sim._sim_line_x(i), z = sim._sim_line_z(j) - sim._sim_line_z(i);
-      const straight = Math.hypot(x, z), across = Math.atan2(z, x);
-      if (straight > (j - i) * 2 * 0.8) continue;     // that is just the road
-      // Beside the road the car drops from racing speed to about 30 m/s, and it takes
-      // some room to turn off and on again.
-      const metres = straight + 14 * (Math.abs(wrap(across - heading(i))) + Math.abs(wrap(heading(j) - across)));
-      const gain = at[j] - at[i] - (Math.min(metres, 40) / 40 + Math.max(metres - 40, 0) / 30);
-      if (gain > 0) found.push({ from: i * 2, to: j * 2, gain });
-    }
-    from = gate;
+  for (const { points, whole } of parts) for (const i of points) for (const j of points) {
+    if (!(since[j] > since[i])) continue;
+    const across = Math.atan2(z(j) - z(i), x(j) - x(i)), straight = Math.hypot(x(j) - x(i), z(j) - z(i));
+    const road = byRoad(i, j);
+    if (road < 16 || straight > road * 0.8) continue;     // that is just the road
+    const out = wrap(across - heading(i)), back = wrap(heading(j) - across);
+    if (sim._sim_rail(i, out > 0 ? 1 : 0) || sim._sim_rail(j, back > 0 ? 0 : 1)) continue;
+    // Beside the road the car drops from racing speed to about 30 m/s, and it takes
+    // some room to turn off and on again.
+    const metres = straight + 14 * (Math.abs(out) + Math.abs(back));
+    const gain = whole - since[i] - until[j] - (Math.min(metres, 40) / 40 + Math.max(metres - 40, 0) / 30);
+    if (gain > 0) found.push({ from: name(i), to: name(j), gain });
   }
   return found.sort((a, b) => b.gain - a.gain);
 }

@@ -18,17 +18,14 @@
 
 static World world;
 static CarModel carModel;
-static Texture2D sprites, sky, skyline;
-static Material groundMaterial, plainMaterial;
+static Texture2D sprites, sky, skyline, coastline, treeline;
+static Material groundMaterials[GROUNDS], plainMaterial;
 static Shader spriteShader, glowShader, outlineShader, screenShader;
 static RenderTexture2D screen, carPicture;
 static int pixelSize = 1;               // real pixels to one game pixel
 
-constexpr double HAZE_DEPTH = 260;      // metres, the same as in shaders.h
 constexpr Color BOOST = rgb(0x26F);     // the glow of burning nitrous
-
-// The shaders that know about light and distance.
-static Shader* const LIT[] = {&groundMaterial.shader, &spriteShader};
+constexpr Color SODIUM = rgb(0xFA4);    // and of the lamps in a tunnel
 
 static void set(const Shader& shader, const char* name, float value) {
     SetShaderValue(shader, GetShaderLocation(shader, name), &value, SHADER_UNIFORM_FLOAT);
@@ -42,6 +39,11 @@ static void set(const Shader& shader, const char* name, Vector3 value) {
 static void set(const Shader& shader, const char* name, Color value) {
     set(shader, name, Vector3{value.r / 255.0f, value.g / 255.0f, value.b / 255.0f});
 }
+static void setGround(const char* name, auto value) {
+    for (const Material& material : groundMaterials) set(material.shader, name, value);
+}
+// Also for the pictures that stand on it.
+static void setWorld(const char* name, auto value) { setGround(name, value), set(spriteShader, name, value); }
 
 static Color mix(Color a, Color b, double t) {
     const auto one = [t](int p, int q) { return (unsigned char)std::lround(p + (q - p) * clamp(t, 0, 1)); };
@@ -93,7 +95,8 @@ static int drawCarPicture() {
     const Matrix body = MatrixMultiply(MatrixMultiply(MatrixRotateX((float)lean), MatrixRotateZ((float)squat)), turn);
     // Even in the dark, the player must be able to see their own car.
     const Lamplight lamps = world.lamplight(car.pos);
-    const Color light = add(add(mix(game.theme->light, WHITE, 0.3), game.theme->left, 0.5 * lamps.left), game.theme->right, 0.5 * lamps.right);
+    const Color night = add(add(mix(game.theme->light, WHITE, 0.3), game.theme->left, 0.5 * lamps.left), game.theme->right, 0.5 * lamps.right);
+    const Color light = mix(night, rgb(0xFC8), 0.8 * game.feel.under);
 
     BeginTextureMode(carPicture);
     ClearBackground(BLANK);
@@ -113,35 +116,52 @@ static int drawCarPicture() {
 
 // -------------------------------------------------------------- sky and ground
 
+// The moon and, on the coast, the city are at these columns of their pictures.
+constexpr double MOON = 690, CITY = 852;
+
+// The column that is in the middle of the screen. The start line faces a little to the
+// left of the moon, which keeps that clear of the clock.
+static double skyAhead() {
+    const double turned = (game.feel.heading - std::atan2(game.track.startDir.z, game.track.startDir.x)) / (2 * PI);
+    return MOON - std::fmin(74, game.view.width * 0.3) + turned * skyline.width;
+}
+
+// The way across the world to whatever lies below a column of the sky right now. That does
+// not turn as fast as the world does, as if it were nearer.
+static Vector2 wayBelow(double column) {
+    const double aside = column - skyAhead(), across = aside - skyline.width * std::round(aside / skyline.width);
+    const double way = game.feel.heading + std::atan(across / game.view.focal);
+    return {(float)std::cos(way), (float)std::sin(way)};
+}
+
 static void drawSky() {
     const Theme& theme = *game.theme;
     const View& view = game.view;
-
-    // The moon is at this column of its picture. The start line faces a little to
-    // the left of it, which keeps it clear of the clock.
-    constexpr double MOON = 690;
-    const double ahead = MOON - std::fmin(74, view.width * 0.3) - view.width / 2.0;
-    const double turned = (game.feel.heading - std::atan2(game.track.startDir.z, game.track.startDir.x)) / (2 * PI);
-    const double scroll = std::floor(ahead + turned * skyline.width);
+    const bool coast = world.land.sea() > -100;
+    const double scroll = std::floor(skyAhead() - view.width / 2.0);
 
     const int horizon = view.horizon + (int)std::lround(view.focal * std::tan(view.pitch)), middle = horizon * 6 / 10;
     DrawRectangleGradientV(0, 0, view.width, middle, theme.high, theme.middle);
     DrawRectangleGradientV(0, middle, view.width, horizon - middle, theme.middle, theme.low);
-    const auto strip = [&](const Texture2D& picture, int bottom, Color tint) {
-        const Rectangle from = {(float)scroll, 0, (float)view.width, (float)picture.height};
+    const auto strip = [&](const Texture2D& picture, int bottom, Color tint, double left) {
+        const Rectangle from = {(float)left, 0, (float)view.width, (float)picture.height};
         DrawTexturePro(picture, from, {0, (float)(bottom - picture.height), from.width, from.height}, {0, 0}, 0, tint);
     };
-    strip(sky, horizon, theme.moonTint);
-    strip(skyline, horizon + 2, theme.skylineTint);
-    DrawRectangle(0, horizon, view.width, view.height, theme.haze);     // beyond the last of the land
+    strip(sky, horizon, theme.moonTint, scroll);
+    strip(coast ? coastline : skyline, horizon + 2, theme.skylineTint, scroll);
 
-    // Traffic in the air: white lights coming, red ones going.
-    for (int i = 0; i < 42; i++) {
+    // Traffic in the air over the city: white lights coming, red ones going.
+    const double from = coast ? CITY - 125 : 0, span = coast ? 250 : skyline.width;
+    for (int i = 0; i < (coast ? 16 : 42); i++) {
         const int lane = i % 3, height = 34 + lane * 13 + i * 7 % 4;
-        const double along = i * 97.3 + game.feel.clock * (lane == 1 ? -1 : 1) * (7 + i % 5) - scroll;
+        const double place = i * 97.3 + game.feel.clock * (lane == 1 ? -1 : 1) * (7 + i % 5);
+        const double along = from + place - std::floor(place / span) * span - scroll;
         const int x = (int)std::floor(along - std::floor(along / skyline.width) * skyline.width);
         DrawRectangle(x, horizon - height, 2, 1, lane == 1 ? rgb(0xF45, 200) : rgb(0xFEC, 200));
     }
+    // In the deep woods there are only trees all round. They come up from behind the land.
+    if (game.feel.woods > 0.02) strip(treeline, horizon + 2 + (int)std::lround((1 - game.feel.woods) * treeline.height), mix(theme.haze, theme.low, 0.12), std::floor(2 * skyAhead()));
+    DrawRectangle(0, horizon, view.width, view.height, theme.haze);     // beyond the last of the land
 }
 
 static Frame gateFrame(const Gate& gate) {
@@ -150,8 +170,7 @@ static Frame gateFrame(const Gate& gate) {
 
 static void drawGround() {
     game.view.begin3D();
-    DrawMesh(world.ground, groundMaterial, MatrixIdentity());
-    DrawMesh(world.built, groundMaterial, MatrixIdentity());
+    for (int i = 0; i < GROUNDS; i++) if (world.ground[i].vertexCount) DrawMesh(world.ground[i], groundMaterials[i], MatrixIdentity());
 
     // The start and finish lines and the checkpoints are painted on top.
     const Color light = mix(game.theme->light, WHITE, 0.35);
@@ -164,8 +183,9 @@ static void drawGround() {
     for (size_t i = 0; i < game.track.gates.size(); i++) {
         const Gate& gate = game.track.gates[i];
         const bool last = i + 1 == game.track.gates.size();
-        paint(last ? world.finishLine : world.checkpointLine, gateFrame(gate), gate.halfWidth / game.track.gates.back().halfWidth,
-              last ? light : i < game.run.splits.size() ? rgb(0x5E9) : rgb(0x4DF));
+        const Color color = last ? light : i < game.run.splits.size() ? rgb(0x5E9) : rgb(0x4DF);
+        paint(last ? world.finishLine : world.checkpointLine, gateFrame(gate), gate.halfWidth / game.track.gates.back().halfWidth, color);
+        if (game.track.tunnel[gate.segment]) drawPlain(world.checkpointRing, gateFrame(gate).matrix(), color);
     }
     EndMode3D();
 }
@@ -216,6 +236,7 @@ static void drawArt(const Art& a, Vector3 pos, double metres, Light light, bool 
 }
 
 static bool isKoi(const Prop& prop) { return prop.art == &art::KOI[0] || prop.art == &art::KOI[1]; }
+static bool isAtSea(const Prop& prop) { return prop.art == &art::SHIP || prop.art == &art::LIGHTHOUSE; }
 
 static void drawProp(const Prop& prop) {
     const Vector3 ahead = game.view.eye.forward;
@@ -223,7 +244,7 @@ static void drawProp(const Prop& prop) {
     if (a == &art::BOARD && prop.facing.x * ahead.x + prop.facing.z * ahead.z < -0.3) a = &art::BOARD_BACK;
     Vector3 pos = prop.pos;
     if (isKoi(prop)) pos.y += (float)(1.2 * std::sin(game.feel.clock * 0.9 + pos.x));     // it swims in the air
-    drawArt(*a, pos, prop.metres, {prop.lit, 1, isKoi(prop) ? 0.7 : 0.4}, prop.flip);
+    drawArt(*a, pos, prop.metres, {prop.lit, prop.sky, isAtSea(prop) ? 0.85 : isKoi(prop) ? 0.7 : 0.4}, prop.flip);
 }
 
 static void drawBuilding(const Building& building) {
@@ -368,7 +389,7 @@ static void findItems() {
     items.clear();
     const auto add = [&](Vector3 pos, Kind kind, int index, double nearest = 0.8) {
         const double depth = view.depth(pos);
-        if (depth > nearest && depth < HAZE_DEPTH * 1.6) items.push_back({depth, kind, index});
+        if (depth > nearest && depth < game.feel.clear * 1.6) items.push_back({depth, kind, index});
     };
     for (size_t i = 0; i < world.props.size(); i++)
         if (!inTheWay(world.props[i].pos, *world.props[i].art, world.props[i].metres)) add(world.props[i].pos, PROP, (int)i);
@@ -380,6 +401,7 @@ static void findItems() {
     for (size_t i = 0; i < trainCars.size(); i++) add(Vector3Lerp(trainCars[i].front, trainCars[i].back, 0.5f), TRAIN, (int)i, -art::TRAIN_CAR / 2);
     for (size_t i = 0; i < game.feel.puffs.size(); i++) add(game.feel.puffs[i].pos, PUFF, (int)i, 3.6);     // not in our face
     for (size_t i = 0; i < game.track.gates.size(); i++) {
+        if (game.track.tunnel[game.track.gates[i].segment]) continue;
         add(gateFrame(game.track.gates[i]).pos, BANNER, (int)i);
         for (const int side : {0, 1}) add(gatePost(game.track.gates[i], side * 2 - 1), POST, (int)i * 2 + side);
     }
@@ -448,7 +470,7 @@ static void drawGlow(Vector3 pos, double radius, Color color, double strength, d
     const double depth = view.depth(pos);
     if (depth < 0.8) return;
     const double x = view.column(pos), y = view.row(pos), size = radius * view.focal / depth;
-    const double clear = std::exp(-std::pow(depth / HAZE_DEPTH, 2));    // what the haze leaves of it
+    const double clear = std::exp(-std::pow(depth / game.feel.clear, 2));   // what the haze leaves of it
     rlColor4ub(color.r, color.g, color.b, (unsigned char)(255 * clamp(strength * clear, 0, 1)));
     for (const auto& [u, v] : {std::pair{-1, -1}, {-1, 1}, {1, 1}, {1, -1}}) {
         const Vector3 p = view.at(x + u * size, y + v * size, depth - nearer);
@@ -464,6 +486,35 @@ static void drawPool(double ahead, double aside, double length, double width, Co
         const Vector3 p = game.frame.at(ahead + v * length / 2, aside + u * width / 2, 0.1);
         rlTexCoord2f((float)u, (float)v);
         rlVertex3f(p.x, p.y, p.z);
+    }
+}
+
+// The two beams of a lighthouse, which go round and round.
+static void drawBeams(const Prop& tower) {
+    const View& view = game.view;
+    const Vector3 lamp = Vector3Add(tower.pos, {0, (float)art::LIGHTHOUSE_LAMP, 0});
+    const double near = view.depth(lamp), turn = game.feel.clock * 0.7;
+    if (near < 5) return;
+    const Vector2 a = {(float)view.column(lamp), (float)view.row(lamp)};
+    for (const int side : {-1, 1}) {
+        const Vector3 way = {(float)(side * std::cos(turn)), -0.03f, (float)(side * std::sin(turn))};
+        double reach = 170;
+        if (const double closing = -Vector3DotProduct(way, view.eye.forward); near - closing * reach < 5) reach = (near - 5) / closing;    // it ends in front of us
+        const Vector3 tip = Vector3Add(lamp, Vector3Scale(way, (float)reach));
+        const double far = view.depth(tip);
+        const Vector2 b = {(float)view.column(tip), (float)view.row(tip)}, along = {b.x - a.x, b.y - a.y};
+        const double long_ = std::fmax(Vector2Length(along), 0.01), wide = 9 * view.focal / far;
+        const Vector2 across = {(float)(along.y / long_ * wide), (float)(-along.x / long_ * wide)};
+        const Color color = rgb(0xFFC);
+        rlColor4ub(color.r, color.g, color.b, 120);
+        for (const auto& [t, v] : {std::pair{0.0f, -1.0f}, {0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, -1.0f}}) {
+            const float k = v * (0.12f + 0.88f * t);
+            const Vector3 p = view.at(a.x + along.x * t + across.x * k, a.y + along.y * t + across.y * k, near + (far - near) * t);
+            rlTexCoord2f(t, v);
+            rlVertex3f(p.x, p.y, p.z);
+        }
+        const double towards = Vector3DotProduct(way, Vector3Normalize(Vector3Subtract(view.eye.pos, lamp)));
+        drawGlow(lamp, 5 + 16 * std::pow(std::fmax(towards, 0), 12), color, 3, 3);      // it shines through any haze
     }
 }
 
@@ -519,6 +570,8 @@ static void drawGlows() {
             drawGlow(spot({hanging.left.x + x * along, hanging.left.z + z * along}, hanging.bottom + metres / 2), metres * 0.9, rgb(hanging.sign->glow), 0.35);
         }
     }
+    for (const Vector3 lamp : world.tunnelLamps) drawGlow(lamp, 2.6, SODIUM, 0.75);
+    for (const Prop& prop : world.props) if (prop.art == &art::LIGHTHOUSE) drawBeams(prop);
     for (const Prop& prop : world.props)
         if (isKoi(prop)) drawGlow(Vector3Add(prop.pos, {0, (float)prop.metres / 2, 0}), prop.metres * 0.9, prop.art == &art::KOI[0] ? rgb(0xF5B) : rgb(0x4DF), 0.4);
     for (const TrainCar& car : trainCars) {
@@ -595,12 +648,17 @@ void sceneInit() {
     sprites = LoadTexture("art/sprites.png");
     sky = load("art/night.png");
     skyline = load("art/city.png");
+    coastline = load("art/coast.png");
+    treeline = load("art/woods.png");
     plainMaterial = LoadMaterialDefault();
     plainMaterial.shader = LoadShaderFromMemory(PLAIN_VERTEX, PLAIN_FRAGMENT);
-    groundMaterial = LoadMaterialDefault();
-    groundMaterial.shader = LoadShaderFromMemory(GROUND_VERTEX, GROUND_FRAGMENT);
-    groundMaterial.maps[0].texture = load("art/paving.png");
-    groundMaterial.maps[1].texture = load("art/asphalt.png");
+    const char* const PAINTS[GROUNDS] = {STONE_FRAGMENT, TARMAC_FRAGMENT, DIRT_FRAGMENT, TOWN_FRAGMENT, WILD_FRAGMENT, RIVER_FRAGMENT, SEA_FRAGMENT};
+    const Texture2D paving = load("art/paving.png"), asphalt = load("art/asphalt.png");
+    for (int i = 0; i < GROUNDS; i++) {
+        Material& material = groundMaterials[i] = LoadMaterialDefault();
+        material.shader = LoadShaderFromMemory(GROUND_VERTEX, PAINTS[i]);
+        material.maps[0].texture = paving, material.maps[1].texture = asphalt;
+    }
     spriteShader = LoadShaderFromMemory(SPRITE_VERTEX, SPRITE_FRAGMENT);
     glowShader = LoadShaderFromMemory(nullptr, GLOW_FRAGMENT);
     outlineShader = LoadShaderFromMemory(nullptr, OUTLINE_FRAGMENT);
@@ -625,7 +683,7 @@ int sceneResize(int width, int height) {
 
 void sceneBuild() {
     world.build(game.track);
-    set(groundMaterial.shader, "halfWidth", (float)game.track.halfWidth);
+    setGround("halfWidth", (float)game.track.halfWidth);
 }
 
 Place placeOnGround(Vec2 pos, int segment) {
@@ -638,23 +696,23 @@ double landUnder(Vector3 pos) { return world.land.heightAt({pos.x, pos.z}); }
 
 void sceneRecolour() {
     const Theme& theme = *game.theme;
-    for (const Shader* shader : LIT) {
-        set(*shader, "light", theme.light);
-        set(*shader, "left", theme.left);
-        set(*shader, "right", theme.right);
-        set(*shader, "haze", theme.haze);
-    }
+    setWorld("light", theme.light);
+    setWorld("left", theme.left);
+    setWorld("right", theme.right);
+    setWorld("haze", theme.haze);
+    setGround("moonlight", mix(theme.moonTint, theme.low, 0.15));
 }
 
 void sceneDraw(double seconds) {
-    for (const Shader* shader : LIT) {
-        set(*shader, "eye", game.view.eye.pos);
-        set(*shader, "car", game.frame.pos);
-        set(*shader, "nose", game.frame.forward);
-        set(*shader, "wing", game.frame.right);
-    }
-    set(groundMaterial.shader, "focal", (float)game.view.focal);
-    set(groundMaterial.shader, "clock", (float)std::fmod(game.feel.clock, 1000));
+    setWorld("eye", game.view.eye.pos);
+    setWorld("car", game.frame.pos);
+    setWorld("nose", game.frame.forward);
+    setWorld("wing", game.frame.right);
+    setWorld("depth", (float)game.feel.clear);
+    setGround("moon", wayBelow(MOON));
+    setGround("city", wayBelow(CITY));
+    setGround("focal", (float)game.view.focal);
+    setGround("clock", (float)std::fmod(game.feel.clock, 1000));
 
     const int carDrop = drawCarPicture();
     findItems();

@@ -118,8 +118,8 @@ What it cannot do:
 ## Tracks
 
 Each file in `tracks/` is one track, and the date goes through them in alphabetical
-order. With one track, every day is a new race on it. The files in `test/tracks/` are only
-for practice on your own computer.
+order: with two, they take turns. The files in `test/tracks/` are only for practice on
+your own computer.
 
 ```
 # Lines like this are comments.
@@ -137,7 +137,7 @@ train 330 -200 1
 train 330 300 1
 ```
 
-`width` is the width of the road, 6 to 40 metres. Every other line is a point on its
+`width` is the width of the road, 6 to 40 metres. A line of numbers is a point on its
 centre line, in metres: x, then z, which grows to the right of someone looking along
 x. The road curves smoothly through all of them, from the start at the first point to
 the finish at the last. `cp` marks a checkpoint.
@@ -145,20 +145,49 @@ the finish at the last. `cp` marks a checkpoint.
 A third number is the height of the road there, and the ground rises and falls with it.
 Height is only for show: the car handles the same everywhere. Where one point after
 another says `bridge`, the road stands on pillars instead and can cross over other
-parts of itself. Bridges get guard rails, so nobody falls off.
+parts of itself. Where they say `tunnel`, it runs inside the rock. Nobody can leave
+either of them sideways.
 
-`scenery` says what the city looks like from the next point on: `city`, `forest` or
-`plaza`. Lines with `train` or `river` draw a train line or a river from point to point:
-x, z, and the height of the rails or the water. An empty line or a comment ends one, so
-that another can begin. Nothing checks these for you: keep rivers under bridges, and
-trains 8 metres above the road or 8.5 below it.
+These lines count from the next point on:
 
-Every bridge needs a checkpoint. In a hairpin the checkpoint belongs at the tightest
-spot, or it can be cut short.
+- `scenery` says what lies along the road: `city`, `forest` or `plaza` in town, and
+  `mountain` or `woods` outside it.
+- `rails` puts up guard rails: `left`, `right`, `both` or `none`. A number after that is
+  how many metres from the kerb they stand, as in `rails both 4`.
 
-`npm test` drives every track. It fails if one takes less than one minute or more than
-two, if two parts of the road touch without a bridge and 8.5 metres of height between
-them, or if driving straight across the city would be quicker than the road.
+Lines with `train`, `river` or `sea` draw a train line, a river or a shore from point to
+point: x, z, and the height of the rails or the water. The sea is to the right of its
+shore, and a shore that ends where it begins is an island. An empty line or a comment ends
+one, so that another can begin. Nothing checks these for you: keep water under bridges,
+and trains 8 metres above the road or 8.5 below it.
+
+After the main road come its branches, each a way of its own that a driver may take:
+
+```
+branch 11 dirt
+600 110
+650 112
+740 150
+850 110
+```
+
+The number is its width, and `dirt` makes it a dirt road, which is slower. The points
+that follow lead from one point of the main road to a later one, so the first and the last
+have to be the same as there. Let the two run side by side for the first metres, and keep
+rails away from where they part and meet.
+
+Every bridge and tunnel needs a checkpoint, and none can be on a branch or beside one. In
+a hairpin the checkpoint belongs at the tightest spot, or it can be cut short.
+
+`npm test` drives every track, by every way. It fails if that takes less than one minute
+or more than two, if a branch saves nothing or more than three seconds, if two parts of the
+road touch without a bridge or a tunnel and 8.5 metres of height between them, or if
+driving straight across country would be quicker than the road.
+
+Every track plays the arcade beat from `web/music.js`, unless the list in
+`web/music-worker.js` gives it a song of its own. Shoreline has one, `web/music-coast.js`.
+Its notes, drums and the loudness of each part are at the top of that file. Changed music
+does not touch the board.
 
 A new or changed track, and changed physics, start an empty board. So does a new file in
 `tracks/` if it changes which track is up today. The best moment to publish one is right
@@ -171,7 +200,9 @@ after 00:00 UTC.
 | Physics and track rules, no drawing | `src/sim.cpp` |
 | Drawing, camera, themes | the rest of `src/`, with pictures in `art/` |
 | Page, keys, results panel | `web/main.js`, `web/board.js` |
-| Music and car sounds, all generated | `web/music.js`, `web/audio.js` |
+| Car sounds, all generated | `web/audio.js` |
+| Songs, all generated | `web/music.js`, `web/music-coast.js`, both made with `web/synth.js` |
+| Which track plays which song | `web/music-worker.js` |
 | Which race is on | `web/today.js` |
 | Leaderboard rules and storage | `server/race.mjs`, `server/scores.mjs` |
 | The leaderboard on Cloudflare | `server/worker.mjs`, `wrangler.jsonc` |

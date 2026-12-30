@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 
 const std::vector<TuningField> TUNING_FIELDS = {
     {"topSpeed", &Tuning::topSpeed, 30, 90},
@@ -49,6 +50,7 @@ const std::vector<TuningField> TUNING_FIELDS = {
     {"offRoadDrag", &Tuning::offRoadDrag, 0, 6},
     {"offRoadGrip", &Tuning::offRoadGrip, 0.2, 1},
     {"offRoadEdge", &Tuning::offRoadEdge, 0.5, 10},
+    {"dirt", &Tuning::dirt, 0, 1},
 };
 
 // ---------------------------------------------------------------- small maths
@@ -75,6 +77,9 @@ constexpr double RUNOFF_AFTER = 90.0;   // and past the finish
 constexpr size_t MAX_POINTS = 1000;
 constexpr double RAIL_LEAD = 30;        // the rails begin this many metres early
 constexpr double RAIL_OPEN = 6;         // and that much further apart, like a funnel
+constexpr size_t MAX_WAYS = 8;
+constexpr double BRANCH_APART = 12;     // metres between two roads from which each goes its own way up or down
+constexpr int LOOK = 5;                 // segments of road looked at each way from the last
 
 // Centripetal Catmull-Rom: a curve from b to c that passes through every point
 // and does not overshoot when the points are unevenly spaced.
@@ -90,37 +95,176 @@ static Vec2 curve(Vec2 a, Vec2 b, Vec2 c, Vec2 d, double u) {
     return mix(mix(ab, bc, 0, tc), mix(bc, cd, tb, td), tb, tc);
 }
 
-// A point of the road in a track file.
+// A point of a road in a track file.
 struct Point {
     Vec2 pos;
     double height = 0;
-    bool bridge = false, checkpoint = false;
+    bool bridge = false, tunnel = false, checkpoint = false;
+    uint8_t rails = 0;      // 1 for one on the left, 2 on the right
+    double gap = RAIL_GAP;  // between the kerb and those
     Scenery scenery = Scenery::CITY;
     double slope = 0;       // how fast the height changes here
 };
 
+// A road in a track file.
+struct Route {
+    double width = 0;
+    bool dirt = false;
+    std::vector<Point> points;
+    Vec2 before, after;     // where it comes from and goes on to
+};
+
+// Heights rise and fall smoothly from point to point, without ever overshooting one.
+static double slopeAt(const std::vector<Point>& points, size_t i) {
+    const double in = (points[i].height - points[i - 1].height) / length(points[i].pos - points[i - 1].pos);
+    const double out = (points[i + 1].height - points[i].height) / length(points[i + 1].pos - points[i].pos);
+    return in * out > 0 ? 2 * in * out / (in + out) : 0;
+}
+
+static void addPoint(Track& track, const Point& point, Vec2 pos) {
+    track.line.push_back(pos), track.height.push_back(point.height);
+    track.bridge.push_back(false), track.tunnel.push_back(false);
+    track.scenery.push_back(point.scenery), track.way.push_back((uint8_t)track.ways.size());
+}
+
+// Where rails are wanted, for each point of the line.
+struct Wanted {
+    uint8_t sides = 0;      // as in Point
+    double gap = RAIL_GAP;
+};
+
 // Lays the road from one point to the next, up to but not including the second.
-static void layRoad(Track& track, const std::vector<Point>& points, size_t i) {
+static void layRoad(Track& track, const Route& route, size_t i, std::vector<Wanted>& rails) {
+    const auto& points = route.points;
     const Point &from = points[i], &to = points[i + 1];
-    const Vec2 a = i ? points[i - 1].pos : from.pos * 2 - to.pos;
-    const Vec2 d = i + 2 < points.size() ? points[i + 2].pos : to.pos * 2 - from.pos;
+    const Vec2 a = i ? points[i - 1].pos : route.before, d = i + 2 < points.size() ? points[i + 2].pos : route.after;
     const double gap = length(to.pos - from.pos);
     const int pieces = (int)std::ceil(gap / SAMPLE_SPACING);
     for (int k = 0; k < pieces; k++) {
         const double t = (double)k / pieces, u = 1 - t;
-        track.line.push_back(k ? curve(a, from.pos, to.pos, d, t) : from.pos);
-        track.height.push_back(from.height * u * u * (1 + 2 * t) + to.height * t * t * (3 - 2 * t) +
-                               gap * t * u * (from.slope * u - to.slope * t));
-        track.bridge.push_back(from.bridge && (to.bridge || !k));
-        track.scenery.push_back(from.scenery);
+        addPoint(track, from, k ? curve(a, from.pos, to.pos, d, t) : from.pos);
+        track.height.back() = from.height * u * u * (1 + 2 * t) + to.height * t * t * (3 - 2 * t) + gap * t * u * (from.slope * u - to.slope * t);
+        track.bridge.back() = from.bridge && (to.bridge || !k);
+        track.tunnel.back() = from.tunnel && (to.tunnel || !k);
+        rails.push_back(track.bridge.back() || track.tunnel.back() ? Wanted{3} : Wanted{from.rails, from.gap});
     }
+}
+
+// Puts up rails on one side of a road, along the points that want them and a little before.
+static void putRails(Track& track, const Way& way, int side, const std::vector<Wanted>& wanted) {
+    const double kerb = track.halfWidth - way.narrower + KERB_WIDTH;
+    const int begin = std::max(way.first, 1);   // none beside the run-off
+    std::vector<double>& rail = track.rail[side];
+    const auto wants = [&](int i) { return i < way.last && (wanted[i].sides >> side & 1); };
+    bool even = true;
+    for (int i = way.first; i < way.last; i++) {
+        if (!wants(i)) continue;
+        const int first = i;
+        while (wants(i + 1)) i++;
+        const double close = kerb + wanted[first].gap;
+        for (int k = std::max(first - 1, begin); k <= i + 1; k++) {
+            const double gap = wanted[std::clamp(k, first, i)].gap;
+            rail[k] = kerb + gap, even &= gap == wanted[first].gap;
+        }
+        double before = 0;
+        for (int k = first - 1; k > begin && before < RAIL_LEAD; k--) {
+            before += length(track.line[k] - track.line[k - 1]);
+            const double open = close + RAIL_OPEN * before / RAIL_LEAD;
+            rail[k - 1] = rail[k - 1] > 0 ? std::fmin(rail[k - 1], open) : open;
+        }
+    }
+    if (even) return;
+    // Where the gap changes, a rail moves over as gently as it begins.
+    const auto ease = [&](int i, int from) {
+        if (rail[i] > 0 && rail[from] > 0) rail[i] = std::fmin(rail[i], rail[from] + RAIL_OPEN / RAIL_LEAD * length(track.line[i] - track.line[from]));
+    };
+    for (int i = begin + 1; i <= way.last; i++) ease(i, i - 1);
+    for (int i = way.last - 1; i >= begin; i--) ease(i, i + 1);
+}
+
+static double distanceToSegment(Vec2 p, Vec2 a, Vec2 b) {
+    const Vec2 ab = b - a;
+    const double t = clamp(dot(p - a, ab) / dot(ab, ab), 0, 1);
+    return length(p - (a + ab * t));
+}
+
+// The main road beside a spot on a branch.
+struct Beside {
+    int segment;
+    double away;
+};
+static Beside besideBranch(const Track& track, const Way& branch, Vec2 p) {
+    Beside best = {branch.from, INFINITY};
+    for (int i = branch.from - LOOK; i < branch.to + LOOK; i++) {
+        const double away = distanceToSegment(p, track.line[i], track.line[i + 1]);
+        if (away < best.away) best = {i, away};
+    }
+    return best;
+}
+
+// Lays a branch, which has to begin and end on points of the main road. Those stand at
+// `places` in the line.
+static const char* layBranch(Track& track, const Route& main, const std::vector<int>& places, Route& route, std::vector<Wanted>& rails) {
+    auto& points = route.points;
+    const double half = route.width / 2;
+    if (!(route.width >= 6 && half <= track.halfWidth)) return "a branch must be at least 6 wide, and no wider than the main road";
+    if (points.size() < 3) return "a branch needs at least three points";
+    const auto find = [&](Vec2 p) {
+        size_t i = 0;
+        while (i < main.points.size() && length(main.points[i].pos - p) > 0.01) i++;
+        return i;
+    };
+    const size_t from = find(points.front().pos), to = find(points.back().pos);
+    if (from < 1 || to >= main.points.size() - 1 || from >= to) return "a branch must begin on a point of the main road and end on a later one";
+    if (places[from] < track.ways.back().to) return "one branch must end before the next begins";
+    for (size_t i = from; i <= to; i++) if (main.points[i].checkpoint) return "there can be no checkpoint beside a branch";
+    for (const Point& point : points) if (point.checkpoint) return "there can be no checkpoint on a branch";
+
+    route.before = main.points[from - 1].pos, route.after = main.points[to + 1].pos;
+    points.front().height = main.points[from].height, points.front().slope = main.points[from].slope;
+    points.back().height = main.points[to].height, points.back().slope = main.points[to].slope;
+    for (size_t i = 1; i + 1 < points.size(); i++) points[i].slope = slopeAt(points, i);
+    const int first = (int)track.line.size();
+    for (size_t i = 0; i + 1 < points.size(); i++) layRoad(track, route, i, rails);
+    addPoint(track, points.back(), points.back().pos);
+    rails.push_back({});
+    const Way way = {first, (int)track.line.size() - 1, places[from], places[to], track.halfWidth - half, route.dirt};
+
+    // Close to the main road it is exactly as high.
+    for (int i = first; i <= way.last; i++) {
+        const Beside main = besideBranch(track, way, track.line[i]);
+        const double t = clamp((main.away - track.halfWidth - half - 2 * KERB_WIDTH) / BRANCH_APART, 0, 1);
+        track.height[i] = lerp(track.place(track.line[i], main.segment).y, track.height[i], t * t * (3 - 2 * t));
+    }
+    track.ways.push_back(way);
+    return nullptr;
+}
+
+// Whether one of the two roads has a rail that stands on the other.
+static bool railInTheWay(const Track& track, const Way& branch) {
+    // A road that runs so far to the right of this point covers a rail there.
+    const auto covers = [&](int point, double right, double half) {
+        for (const int side : {0, 1}) {
+            const double rail = track.rail[side][point];
+            if (rail > 0 && std::fabs(right - (side ? rail : -rail)) < half + KERB_WIDTH) return true;
+        }
+        return false;
+    };
+    for (int i = branch.first; i < branch.last; i++) {
+        const Vec2 p = track.line[i];
+        const Beside main = besideBranch(track, branch, p);
+        const double right = track.beside(p, main.segment);
+        if (covers(main.segment, right, track.halfWidth - branch.narrower)) return true;
+        if (covers(i, right > 0 ? -main.away : main.away, track.halfWidth)) return true;
+    }
+    return false;
 }
 
 const char* Track::load(const char* text) {
     *this = Track{};
-    std::vector<Point> points;
-    double width = 0;
+    std::vector<Route> routes(1);       // the main road, then the branches
     Scenery area = Scenery::CITY;
+    Wanted sides;               // which of them have a rail
     bool samePath = false;      // whether the line before was a point of the last path
 
     while (*text) {
@@ -131,24 +275,15 @@ const char* Track::load(const char* text) {
         row[rowLength] = 0;
         text += rowLength + (text[rowLength] == '\n');
 
-        char extra[2] = "";
+        char word[16] = "", extra[2] = "";
+        double x, z, height, width;
         if (row[0] == '#' || std::strspn(row, " \t\r") == std::strlen(row)) { samePath = false; continue; }
-        if (std::sscanf(row, "width %lf %1s", &width, extra) == 1) continue;
+        if (std::sscanf(row, "width %lf %1s", &width, extra) == 1) { routes[0].width = width; continue; }
 
-        char word[8] = "";
-        double x, z, height;
-        if (std::sscanf(row, "scenery %7s %1s", word, extra) == 1) {
-            if (!std::strcmp(word, "city")) area = Scenery::CITY;
-            else if (!std::strcmp(word, "forest")) area = Scenery::FOREST;
-            else if (!std::strcmp(word, "plaza")) area = Scenery::PLAZA;
-            else return "scenery must be city, forest or plaza";
-            samePath = false;
-            continue;
-        }
-        const bool train = std::sscanf(row, "train %lf %lf %lf %1s", &x, &z, &height, extra) == 3;
-        if (train || std::sscanf(row, "river %lf %lf %lf %1s", &x, &z, &height, extra) == 3) {
+        const Path::Kind kind = !std::strncmp(row, "train", 5) ? Path::TRAIN : !std::strncmp(row, "river", 5) ? Path::RIVER : Path::SEA;
+        if (std::sscanf(row, "train %lf %lf %lf %1s", &x, &z, &height, extra) == 3 || std::sscanf(row, "river %lf %lf %lf %1s", &x, &z, &height, extra) == 3 ||
+            std::sscanf(row, "sea %lf %lf %lf %1s", &x, &z, &height, extra) == 3) {
             if (!(std::fabs(x) < 1e5 && std::fabs(z) < 1e5 && std::fabs(height) < 200)) return "a point is out of range";
-            const Path::Kind kind = train ? Path::TRAIN : Path::RIVER;
             if (!samePath || paths.back().kind != kind) paths.push_back({kind, {}});
             else if (length(Vec2{x, z} - paths.back().points.back().pos) < 1) return "two points are too close";
             paths.back().points.push_back({{x, z}, height});
@@ -157,49 +292,70 @@ const char* Track::load(const char* text) {
             continue;
         }
         samePath = false;
+        if (std::sscanf(row, "scenery %15s %1s", word, extra) == 1) {
+            constexpr const char* NAMES[] = {"city", "forest", "plaza", "mountain", "woods"};
+            const auto name = std::find_if(std::begin(NAMES), std::end(NAMES), [&](const char* n) { return !std::strcmp(n, word); });
+            if (name == std::end(NAMES)) return "scenery must be city, forest, plaza, mountain or woods";
+            area = (Scenery)(name - NAMES);
+            continue;
+        }
+        double gap = RAIL_GAP;
+        if (const int given = std::sscanf(row, "rails %15s %lf %1s", word, &gap, extra); given == 1 || given == 2) {
+            constexpr const char* NAMES[] = {"none", "left", "right", "both"};
+            const auto name = std::find_if(std::begin(NAMES), std::end(NAMES), [&](const char* n) { return !std::strcmp(n, word); });
+            if (name == std::end(NAMES)) return "rails must be none, left, right or both";
+            if (!(gap >= RAIL_GAP && gap <= 20)) return "a rail must stand between 0.7 and 20 from the kerb";
+            sides = {(uint8_t)(name - NAMES), gap};
+            continue;
+        }
+        if (const int given = std::sscanf(row, "branch %lf %15s %1s", &width, word, extra); given == 1 || (given == 2 && !std::strcmp(word, "dirt"))) {
+            routes.push_back({width, given == 2, {}, {}, {}});
+            if (routes.size() > MAX_WAYS) return "too many branches";
+            sides = {};
+            continue;
+        }
 
         Point point;
-        point.scenery = area;
+        point.scenery = area, point.rails = sides.sides, point.gap = sides.gap;
         int read = 0;
         if (std::sscanf(row, "%lf %lf%n", &point.pos.x, &point.pos.z, &read) != 2)
-            return "expected 'width W', 'X Z', 'X Z HEIGHT', 'scenery NAME', 'train X Z HEIGHT' or 'river X Z HEIGHT'";
+            return "expected 'width W', 'X Z', 'X Z HEIGHT', 'scenery NAME', 'rails SIDE', 'branch W', or 'train', 'river' or 'sea' with X Z HEIGHT";
         const char* rest = row + read;
         if (std::sscanf(rest, "%lf%n", &point.height, &read) == 1) rest += read;
-        while (std::sscanf(rest, "%7s%n", word, &read) == 1) {
-            if (!std::strcmp(word, "bridge") && !point.bridge) point.bridge = true;
-            else if (!std::strcmp(word, "cp") && !point.checkpoint) point.checkpoint = true;
-            else return "expected nothing but 'bridge' and 'cp' after a point";
+        while (std::sscanf(rest, "%15s%n", word, &read) == 1) {
+            bool& mark = !std::strcmp(word, "bridge") ? point.bridge : !std::strcmp(word, "tunnel") ? point.tunnel : point.checkpoint;
+            if (mark || (&mark == &point.checkpoint && std::strcmp(word, "cp"))) return "expected nothing but 'bridge', 'tunnel' and 'cp' after a point";
+            mark = true;
             rest += read;
         }
         if (!(std::fabs(point.pos.x) < 1e5 && std::fabs(point.pos.z) < 1e5 && std::fabs(point.height) < 200)) return "a point is out of range";
+        auto& points = routes.back().points;
         if (!points.empty() && length(point.pos - points.back().pos) < 1) return "two points are too close";
+        if (points.size() == MAX_POINTS) return "too many points";
         points.push_back(point);
     }
-    if (!(width >= 6 && width <= 40)) return "width must be between 6 and 40";
+    Route& main = routes[0];
+    auto& points = main.points;
+    if (!(main.width >= 6 && main.width <= 40)) return "width must be between 6 and 40";
     if (points.size() < 2) return "at least two points are needed";
-    if (points.size() > MAX_POINTS) return "too many points";
-    if (points.front().checkpoint || points.back().checkpoint) return "the start and finish cannot be checkpoints";
-    if (points.front().bridge || points.back().bridge) return "the start and finish cannot be on a bridge";
-    for (const Path& path : paths) if (path.points.size() < 2) return "a train line or river needs at least two points";
-    halfWidth = width / 2;
-    const double railed = halfWidth + KERB_WIDTH + RAIL_GAP;
-
-    // Heights rise and fall smoothly in between, without ever overshooting a point.
-    for (size_t i = 1; i + 1 < points.size(); i++) {
-        const double in = (points[i].height - points[i - 1].height) / length(points[i].pos - points[i - 1].pos);
-        const double out = (points[i + 1].height - points[i].height) / length(points[i + 1].pos - points[i].pos);
-        points[i].slope = in * out > 0 ? 2 * in * out / (in + out) : 0;
+    for (const Point& end : {points.front(), points.back()}) {
+        if (end.checkpoint) return "the start and finish cannot be checkpoints";
+        if (end.bridge || end.tunnel) return "the start and finish cannot be on a bridge or in a tunnel";
     }
+    for (const Path& path : paths) if (path.points.size() < 2) return "a train line, a river or the sea needs at least two points";
+    halfWidth = main.width / 2;
 
-    const auto addPoint = [&](const Point& point, Vec2 pos) {
-        line.push_back(pos), height.push_back(point.height), bridge.push_back(false), this->scenery.push_back(point.scenery);
-    };
-    addPoint(points[0], {});    // the run-off, once its direction is known
+    for (size_t i = 1; i + 1 < points.size(); i++) points[i].slope = slopeAt(points, i);
+    main.before = points[0].pos * 2 - points[1].pos, main.after = points.back().pos * 2 - points[points.size() - 2].pos;
+    std::vector<int> places;            // of each point in the line
+    std::vector<Wanted> rails(1);       // all along the line
+    addPoint(*this, points[0], {});     // the run-off, once its direction is known
     for (size_t i = 0; i < points.size(); i++) {
-        if (points[i].checkpoint || i + 1 == points.size()) gates.push_back({points[i].pos, {}, 0, (int)line.size()});
-        if (i + 1 < points.size()) layRoad(*this, points, i);
+        places.push_back((int)line.size());
+        if (points[i].checkpoint || i + 1 == points.size()) gates.push_back({points[i].pos, {}, 0, places[i]});
+        if (i + 1 < points.size()) layRoad(*this, main, i, rails);
     }
-    addPoint(points.back(), points.back().pos);
+    addPoint(*this, points.back(), points.back().pos);
 
     const auto directionAt = [&](size_t i) {
         const Vec2 along = line[i + 1 < line.size() ? i + 1 : i] - line[i > 1 ? i - 1 : i];
@@ -207,35 +363,37 @@ const char* Track::load(const char* text) {
     };
     start = points[0].pos;
     startDir = directionAt(1);
-    const Vec2 endDir = directionAt(line.size() - 1);
     line[0] = start - startDir * RUNOFF_BEFORE;
-    for (size_t i = 2; i < line.size(); i++) longestPiece = std::fmax(longestPiece, length(line[i] - line[i - 1]));
+    for (Gate& gate : gates) gate.dir = directionAt(gate.segment);
+    addPoint(*this, points.back(), points.back().pos + gates.back().dir * RUNOFF_AFTER);
+    rails.resize(line.size());
+    ways.push_back({0, (int)line.size() - 1, 0, 0, 0, false});
+    for (size_t i = 1; i < routes.size(); i++)
+        if (const char* wrong = layBranch(*this, main, places, routes[i], rails)) return wrong;
 
-    // Rails along every bridge, and a little before it.
-    const int count = (int)line.size();
-    rail.assign(count + 1, 0);
-    for (int i = 0; i < count; i++) {
-        if (!bridge[i]) continue;
+    for (const Way& each : ways)
+        for (int i = std::max(each.first, 1) + 1; i <= each.last - !each.first; i++) longestPiece = std::fmax(longestPiece, length(line[i] - line[i - 1]));
+    for (std::vector<double>& side : rail) side.assign(line.size(), 0);
+    for (const Way& each : ways) for (const int side : {0, 1}) putRails(*this, each, side, rails);
+    for (const Way& each : ways) if (each.first && railInTheWay(*this, each)) return "rails are in the way where a branch begins or ends";
+    for (int i = 0; i < ways[0].last; i++) {
+        const auto closed = [&](int k) { return bridge[k] || tunnel[k]; };
+        if (!closed(i)) continue;
         const int first = i;
-        while (bridge[i + 1]) i++;
-        for (int k = std::max(first - 1, 1); k <= i + 1; k++) rail[k] = railed;
-        double before = 0;
-        for (int k = first - 1; k > 1 && before < RAIL_LEAD; k--) {
-            before += length(line[k] - line[k - 1]);
-            const double open = railed + RAIL_OPEN * before / RAIL_LEAD;
-            rail[k - 1] = rail[k - 1] > 0 ? std::fmin(rail[k - 1], open) : open;
-        }
-        bool counted = false;
-        for (const Gate& gate : gates) counted |= gate.segment >= first && gate.segment <= i;
-        if (!counted) return "every bridge needs a checkpoint";
+        while (closed(i + 1)) i++;
+        const auto counted = [&](const Gate& gate) { return gate.segment >= first && gate.segment <= i; };
+        if (std::none_of(gates.begin(), gates.end(), counted)) return "every bridge and tunnel needs a checkpoint";
     }
-
     for (Gate& gate : gates) {
-        gate.dir = directionAt(gate.segment);
-        gate.halfWidth = rail[gate.segment] > 0 ? rail[gate.segment] : halfWidth + KERB_WIDTH + GATE_MARGIN;
+        const double left = rail[0][gate.segment], right = rail[1][gate.segment];
+        gate.halfWidth = left > 0 && right > 0 ? std::fmax(left, right) : halfWidth + KERB_WIDTH + GATE_MARGIN;
     }
-    addPoint(points.back(), points.back().pos + endDir * RUNOFF_AFTER);
     return nullptr;
+}
+
+int Track::next(int point) const {
+    const Way& on = wayOf(point);
+    return point < on.last ? point + 1 : on.first ? on.to + 1 : point;
 }
 
 double Track::beside(Vec2 p, int segment) const {
@@ -247,27 +405,36 @@ Place Track::place(Vec2 p, int segment) const {
     const Vec2 a = line[segment], ab = line[segment + 1] - a;
     const double long_ = length(ab), t = clamp(dot(p - a, ab) / (long_ * long_), 0, 1);
     const Vec2 dir = ab * (1 / long_);
+    const Way& on = wayOf(segment);
     const auto slopeAt = [&](int i) {
-        return i > 1 && i + 2 < (int)line.size() ? (height[i + 1] - height[i - 1]) / length(line[i + 1] - line[i - 1]) : 0;
+        if (!on.first && (i < 2 || i > on.last - 2)) return 0.0;    // the run-off is level
+        const int before = std::max(i - 1, on.first), after = std::min(i + 1, on.last);
+        return (height[after] - height[before]) / length(line[after] - line[before]);
     };
     return {p.x, lerp(height[segment], height[segment + 1], t), p.z, dir, std::atan(lerp(slopeAt(segment), slopeAt(segment + 1), t))};
 }
 
-static double distanceToSegment(Vec2 p, Vec2 a, Vec2 b) {
-    const Vec2 ab = b - a;
-    const double t = clamp(dot(p - a, ab) / dot(ab, ab), 0, 1);
-    return length(p - (a + ab * t));
-}
-
-double distanceToRoad(const Track& track, Vec2 p) {
+double distanceToRoad(const Track& track, Vec2 p, int* nearest) {
+    // A point here and there first. What is further off than those can be leapt over.
     double best = INFINITY;
-    for (size_t i = 0; i + 1 < track.line.size(); i++) best = std::fmin(best, distanceToSegment(p, track.line[i], track.line[i + 1]));
+    for (const Way& way : track.ways)
+        for (int i = way.first; i < way.last; i += 40) best = std::fmin(best, length(p - track.line[i]) + way.narrower + 1e-6);
+    for (const Way& way : track.ways)
+        for (int i = way.first; i < way.last;) {
+            const double away = distanceToSegment(p, track.line[i], track.line[i + 1]) + way.narrower;
+            if (away < best) {
+                best = away;
+                if (nearest) *nearest = i;
+            }
+            // Leaps on as findRoad() does below.
+            const int leap = (int)std::fmax(1, (away - best) / track.longestPiece);
+            i = i + leap < way.last || i + 1 == way.last ? i + leap : way.last - 1;
+        }
     return best;
 }
 
 // ----------------------------------------------------------------------- road
 
-constexpr int LOOK = 5;                 // segments looked at each way from the last
 constexpr double RAIL_CATCH = 8;        // metres a car may miss the rails by and still be led in
 constexpr double RAIL_PUSH = 30;        // m/s at which it then is
 constexpr double RAIL_RUB = 0.5;        // speed lost along a rail for each m/s into it
@@ -275,40 +442,48 @@ constexpr double RAIL_TURN = 3;         // rad/s at which a rail turns the nose 
 constexpr double CAR_SIDE = 0.95;       // metres from the middle of the car to its side
 
 // Finds the segment that a car is on now, and returns how far it is from the
-// centreline. On the road, and between rails always, only segments close to the last
-// one count. Elsewhere any might, since the car may be rejoining somewhere else.
+// centreline, as in distanceToRoad(). On the main road, and between rails always, only
+// segments close to the last one count. Elsewhere any might, since the car may be
+// rejoining somewhere else or taking a branch.
 static double findRoad(const Track& track, Vec2 p, int& segment) {
-    const int segments = (int)track.line.size() - 1, last = segment;
+    const int last = segment;
+    const Way& on = track.wayOf(last);
     const bool railed = track.railed(last);
-    const int from = std::max(last - LOOK, 0), to = std::min(last + LOOK, segments - 1);
     double best = INFINITY;
     const auto check = [&](int i) {
-        const double d = distanceToSegment(p, track.line[i], track.line[i + 1]);
-        const bool open = railed || !track.railed(i) || (std::abs(i - last) <= LOOK && d < track.rail[i] + RAIL_CATCH);
-        if (open && d < best) best = d, segment = i;
+        const double d = distanceToSegment(p, track.line[i], track.line[i + 1]), counts = d + track.wayOf(i).narrower;
+        const bool open = railed || !track.railed(i) || (std::abs(i - last) <= LOOK && d < std::fmax(track.rail[0][i], track.rail[1][i]) + RAIL_CATCH);
+        if (open && counts < best) best = counts, segment = i;
         return d;
     };
-    for (int i = from; i <= to; i++) check(i);
-    if (railed || best <= track.halfWidth + KERB_WIDTH) return best;
+    const auto onRoad = [&] { return best <= track.halfWidth + KERB_WIDTH; };
+    if (railed || !on.first) {
+        for (int i = std::max(last - LOOK, on.first); i <= std::min(last + LOOK, on.last - 1); i++) check(i);
+        if (railed || onRoad()) return best;
+    }
 
     // Road that is 100 m further off than the best so far needs at least 100 m of
     // its own length to get closer, so the search can leap over that much of it.
-    for (int i = 0; i < segments - 1;) {
-        const int leap = (int)((check(i) - best) / track.longestPiece);
-        i += leap > 1 ? leap : 1;
+    for (const Way& way : track.ways) {
+        for (int i = way.first; i < way.last - 1;) {
+            const double leap = (check(i) - best) / track.longestPiece;
+            i += leap > 1 ? (int)leap : 1;
+        }
+        check(way.last - 1);        // the run-off is one long piece, so it always gets a look
+        if (onRoad()) break;        // where two of them overlap, it is the main road that counts
     }
-    check(segments - 1);    // the run-off is one long piece, so it always gets a look
     return best;
 }
 
 // A rail stops the car from going over the side. Scraping along it costs speed, and
 // more the harder the car leans on it, so steering round is always quicker.
 static void hitRails(const Track& track, Car& car, int segment) {
-    if (!track.railed(segment)) return;
+    const double beside = track.beside(car.pos, segment);
+    if (!track.railed(segment, beside > 0)) return;
+    const std::vector<double>& rail = track.rail[beside > 0];
     const Vec2 a = track.line[segment], ab = track.line[segment + 1] - a;
     const Vec2 dir = ab * (1 / length(ab));
-    const double limit = lerp(track.rail[segment], track.rail[segment + 1], clamp(dot(car.pos - a, dir) / length(ab), 0, 1));
-    const double beside = track.beside(car.pos, segment);
+    const double limit = lerp(rail[segment], rail[segment + 1], clamp(dot(car.pos - a, dir) / length(ab), 0, 1));
     const double over = std::fabs(beside) - (limit - CAR_SIDE), side = beside > 0 ? 1 : -1;
     if (over <= 0) return;
     const Vec2 out = rightOf(dir) * side;
@@ -499,6 +674,27 @@ static double crossing(const Gate& gate, Vec2 a, Vec2 b) {
     return std::fabs(dot(at - gate.centre, rightOf(gate.dir))) <= gate.halfWidth + GATE_SLACK ? t : -1;
 }
 
+// Moves the car on by one tick. `nearest` is the segment that it is on.
+static void move(const Track& track, const Tuning& tuning, Car& car, int& nearest, uint8_t input, bool canReverse) {
+    drive(car, tuning, input, canReverse);
+    car.pos = car.pos + car.vel * DT;
+    const double outside = findRoad(track, car.pos, nearest) - track.halfWidth - KERB_WIDTH;
+    hitRails(track, car, nearest);
+    car.offRoad = std::fmax(clamp(outside / tuning.offRoadEdge, 0, 1), track.wayOf(nearest).dirt ? tuning.dirt : 0);
+}
+
+// Whether a car on that segment is up on the same road as the gate. One on a bridge
+// does not count for a car underneath, or the other way round.
+static bool sameRoad(const Track& track, const Gate& gate, int nearest) {
+    return std::abs(nearest - gate.segment) <= 2 * LOOK || (!track.railed(gate.segment) && !track.railed(nearest));
+}
+
+// Whether the road leads there without passing the gate.
+static bool isBeyond(const Track& track, const Gate& gate, int nearest) {
+    const Way& way = track.wayOf(nearest);
+    return (way.first ? way.from : nearest) > gate.segment + LOOK;
+}
+
 void Run::step(const Track& track, const Tuning& tuning, uint8_t input) {
     prev = car;
     if (!started) {
@@ -511,17 +707,11 @@ void Run::step(const Track& track, const Tuning& tuning, uint8_t input) {
     if (finished) input = BRAKE;    // roll to a stop past the line
     else ticks++;
 
-    drive(car, tuning, input, !finished);
-    car.pos = car.pos + car.vel * DT;
-    const double outside = findRoad(track, car.pos, nearest) - track.halfWidth - KERB_WIDTH;
-    hitRails(track, car, nearest);
-    car.offRoad = clamp(outside / tuning.offRoadEdge, 0, 1);
+    move(track, tuning, car, nearest, input, !finished);
     if (finished) return;
 
-    // A gate up on a bridge does not count for a car underneath, or the other way round.
     const Gate& gate = track.gates[splits.size()];
-    const bool sameRoad = track.railed(gate.segment) ? std::abs(nearest - gate.segment) <= 2 * LOOK : !track.railed(nearest);
-    const double at = sameRoad ? crossing(gate, prev.pos, car.pos) : -1;
+    const double at = sameRoad(track, gate, nearest) ? crossing(gate, prev.pos, car.pos) : -1;
     if (at >= 0) {
         // Placing the crossing inside the tick gives millisecond times rather
         // than steps of a whole tick.
@@ -532,5 +722,5 @@ void Run::step(const Track& track, const Tuning& tuning, uint8_t input) {
         return;
     }
     // Say so as soon as the car is on the road beyond it, however it got there.
-    missedGate = nearest > gate.segment + LOOK;
+    missedGate = isBeyond(track, gate, nearest);
 }

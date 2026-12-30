@@ -5,6 +5,7 @@
 #include "car_model.h"
 #include "game.h"
 #include "maths.h"
+#include "rock.h"
 #include "scene.h"
 
 constexpr int GEARS = 6;
@@ -66,11 +67,24 @@ void Feel::update(double seconds) {
     if (shakeClock > 0.033) {
         shakeClock = 0;
         const auto shaken = [](double size) { return game.calm ? 0 : (int)std::lround((chance() * 2 - 1) * size); };
-        const double nitrous = 1.3 * boost + 1.5 * jolt, rumble = game.car.offRoad > 0.15 && speed > 6 ? 0.6 : 0;
+        const double loose = game.track.wayOf(game.run.nearest).dirt ? 0.35 : 0.15;     // none on a dirt road itself
+        const double nitrous = 1.3 * boost + 1.5 * jolt, rumble = game.car.offRoad > loose && speed > 6 ? 0.6 : 0;
         shakeX = shaken(nitrous), shakeY = shaken(std::fmax(nitrous, rumble));
     }
     makePuffs(seconds);
+    lookAround(seconds);
     moveCamera(seconds);
+}
+
+// The air is clear up in the mountains and thick in the deep woods. It changes slowly from
+// one to the other, and the light of a tunnel quickly.
+void Feel::lookAround(double seconds) {
+    const int here = game.run.nearest;
+    const Scenery around = game.track.scenery[here];
+    const double far = around == Scenery::MOUNTAIN ? 420 : around == Scenery::WOODS ? 210 : 260;
+    clear = snap ? far : far + (clear - far) * std::exp(-0.7 * seconds);
+    woods = snap ? around == Scenery::WOODS : woods + ((around == Scenery::WOODS) - woods) * (1 - std::exp(-1.1 * seconds));
+    under += (game.track.tunnel[here] - under) * (1 - std::exp(-9 * seconds));
 }
 
 // A drift looks wilder than it drives: the car is drawn further round than it is, and
@@ -132,11 +146,13 @@ void Feel::moveCamera(double seconds) {
     }
     // Halfway between the slope here and the one from here to a little further on.
     Place place = placeOnGround(car.pos, game.run.nearest);
-    const auto& line = game.track.line;
+    const Track& track = game.track;
+    const auto step = [&](int from, int to) { return std::hypot(track.line[to].x - track.line[from].x, track.line[to].z - track.line[from].z); };
     double along = 0;
-    size_t ahead = (size_t)game.run.nearest + 1;
-    while (ahead + 2 < line.size() && along < 26) along += std::hypot(line[ahead + 1].x - line[ahead].x, line[ahead + 1].z - line[ahead].z), ahead++;
-    const double further = along > 0 ? std::atan((game.track.height[ahead] - game.track.height[(size_t)game.run.nearest + 1]) / along) : 0;
+    int ahead = track.next(game.run.nearest);
+    const double height = track.height[ahead];
+    while ((track.wayOf(ahead).first || ahead + 1 < track.ways[0].last) && along < 26) along += step(ahead, track.next(ahead)), ahead = track.next(ahead);
+    const double further = along > 0 ? std::atan((track.height[ahead] - height) / along) : 0;
     const double tilt = 0.4 * place.pitch + 0.6 * further;
     heading = snap ? want : want + (heading - want) * std::exp(-9 * seconds);
     pitch = snap ? tilt : tilt + (pitch - tilt) * std::exp(-8 * seconds);
@@ -155,5 +171,20 @@ void Feel::moveCamera(double seconds) {
     late = {late.x * std::exp(-5 * seconds), late.z * std::exp(-5 * seconds)};
     seen = car.slid;
     view.eye.pos.x -= (float)late.x, view.eye.pos.z -= (float)late.z;
-    view.eye.pos.y = std::fmax(view.eye.pos.y, (float)landUnder(view.eye.pos) + 2);
+
+    // In a tunnel it stays between the walls, and elsewhere above the ground.
+    const Way& way = track.wayOf(game.run.nearest);
+    int behind = game.run.nearest;
+    for (double metres = 0; behind > way.first && metres < back.at; behind--) metres += step(behind - 1, behind);
+    bool inside = false;
+    for (int i = behind; i > way.first && step(i, behind) < 14; i--) inside |= track.tunnel[i];
+    for (int i = behind; i < way.last && step(behind, i) < 14; i++) inside |= track.tunnel[i];
+    if (!inside) {
+        view.eye.pos.y = std::fmax(view.eye.pos.y, (float)landUnder(view.eye.pos) + 2);
+    } else if (track.tunnel[behind]) {
+        const double room = track.halfWidth - way.narrower + KERB_WIDTH + TUNNEL_VERGE - 0.9, aside = track.beside({view.eye.pos.x, view.eye.pos.z}, behind);
+        const double over = (aside - clamp(aside, -room, room)) / step(behind, behind + 1);
+        const Vec2 a = track.line[behind], b = track.line[behind + 1];
+        view.eye.pos.x += (float)((b.z - a.z) * over), view.eye.pos.z -= (float)((b.x - a.x) * over);
+    }
 }

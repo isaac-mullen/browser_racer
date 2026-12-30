@@ -72,6 +72,7 @@ struct Tuning {
     double offRoadDrag = 0.45;  // how fast that happens, per second
     double offRoadGrip = 0.85;  // grip and turning multiplier there
     double offRoadEdge = 4;     // metres from the kerb until all of that is felt
+    double dirt = 0.22;         // share of that which is felt on a dirt road
 };
 
 // Describes each Tuning field, for the live sliders.
@@ -101,27 +102,39 @@ struct Place {
     double pitch = 0;
 };
 
-// What the city looks like along a stretch of road. The car feels nothing of it.
-enum class Scenery : uint8_t { CITY, FOREST, PLAZA };
+// What lies along a stretch of road. The car feels nothing of it.
+enum class Scenery : uint8_t { CITY, FOREST, PLAZA, MOUNTAIN, WOODS };
 
-// A train line or a river, from point to point. The height is that of the rails or
-// of the water.
+// A train line, a river or the shore of the sea, from point to point. The height is
+// that of the rails or of the water. The sea is to the right of its shore.
 struct Path {
     struct Point {
         Vec2 pos;
         double height;
     };
-    enum Kind { TRAIN, RIVER } kind;
+    enum Kind { TRAIN, RIVER, SEA } kind;
     std::vector<Point> points;
 };
 
+// A road without a break in it: the main road, or a branch that leaves it and joins it
+// again further on.
+struct Way {
+    int first, last;            // its points in the line
+    int from, to;               // the points of the main road where a branch begins and ends
+    double narrower;            // than the main road, on each side
+    bool dirt;                  // loose ground, which is slower
+};
+
 struct Track {
-    double halfWidth = 0;       // of the road, not counting kerbs
-    std::vector<Vec2> line;     // centreline including run-off at both ends
+    double halfWidth = 0;       // of the main road, not counting kerbs
+    std::vector<Vec2> line;     // centreline of the main road including run-off at both ends, then those of the branches
     std::vector<double> height; // of the road at each of those points
     std::vector<bool> bridge;   // whether it stands on pillars there. Elsewhere the ground rises with it
+    std::vector<bool> tunnel;
     std::vector<Scenery> scenery;
-    std::vector<double> rail;   // how far to the side a guard rail stands, or 0
+    std::vector<double> rail[2];    // how far to the left and to the right a guard rail or a wall stands, or 0
+    std::vector<Way> ways;      // the main road first
+    std::vector<uint8_t> way;   // which of them each point belongs to
     double longestPiece = 0;    // of the line, not counting the run-off
     std::vector<Gate> gates;    // checkpoints in order, the finish last
     Vec2 start, startDir;
@@ -131,9 +144,13 @@ struct Track {
     // is good, otherwise what is wrong with it.
     const char* load(const char* text);
 
-    // Bridges have rails on both sides. They can only be driven onto and off again at
-    // the ends, which is what keeps crossing roads apart.
-    bool railed(int segment) const { return rail[segment] > 0 && rail[segment + 1] > 0; }
+    const Way& wayOf(int point) const { return ways[way[point]]; }
+    // The point that comes after this one, where a branch leads back to the main road.
+    int next(int point) const;
+    // Bridges and tunnels have rails on both sides. They can only be driven onto and off
+    // again at the ends, which is what keeps crossing roads apart.
+    bool railed(int segment, int side) const { return rail[side][segment] > 0 && rail[side][segment + 1] > 0; }
+    bool railed(int segment) const { return railed(segment, 0) && railed(segment, 1); }
     // How far p is to the right of the centreline there.
     double beside(Vec2 p, int segment) const;
     // Where p is, for a car on that segment.
@@ -145,8 +162,10 @@ constexpr double GATE_MARGIN = 6.0;     // how far past the kerbs the posts of a
 constexpr double GATE_SLACK = 4.0;      // and how far past those it still counts
 constexpr double RAIL_GAP = 0.7;        // between the kerb and a rail
 
-// Distance from p to the nearest road, whichever that is and however high.
-double distanceToRoad(const Track& track, Vec2 p);
+// Distance from p to the middle of the nearest road, whichever that is and however high.
+// A narrower road counts as that much further away, so that the edge is as far from every one.
+// `nearest` gets the segment that is.
+double distanceToRoad(const Track& track, Vec2 p, int* nearest = nullptr);
 
 struct Car {
     Vec2 pos, vel;

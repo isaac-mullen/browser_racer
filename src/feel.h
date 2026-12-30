@@ -39,6 +39,9 @@ struct Feel {
     bool slowing = false;   // on the brake or off the gas, for the brake lights
     int shakeX = 0, shakeY = 0;     // how far to move the whole picture, in game pixels
     double skid = 0;        // how much the tyres are sliding: 0 to 1, for the sound
+    double clear = 0;       // how far one can see through the haze here, in metres
+    double under = 0;       // how much of the light is that of a tunnel: 0 to 1
+    double woods = 0;       // how deep in the woods it is: 0 to 1
     double clock = 0;       // seconds since the page opened
     std::vector<Puff> puffs;
 
@@ -51,6 +54,7 @@ private:
     Glide width, back;      // of the camera: how much it sees, in degrees, and how far behind it is
     Vec2 seen, late;        // slides of the car that it knows of, and how far it has yet to follow
     bool snap = true;
+    void lookAround(double seconds);
     void poseCar(double seconds);
     void moveCamera(double seconds);
     void makePuffs(double seconds);

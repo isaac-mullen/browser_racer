@@ -105,6 +105,7 @@ async function findRace() {
   const { day, track: { name } } = board ?? raceAt(Date.now(), about.tracks);
   const track = practice && params.get('track') || name;
   const trackText = await (await get(`tracks/${encodeURIComponent(track)}.txt`)).text();
+  sound.prepare(track);
   return { dev, practice, board, day, track, trackText, tracks: about.practice };
 }
 

@@ -20,3 +20,10 @@ inline double chance() {
     n ^= n << 13, n ^= n >> 17, n ^= n << 5;
     return n / 4294967296.0;
 }
+
+// The same numbers for everyone, so the scenery is part of the track.
+inline uint32_t scramble(uint32_t n) {
+    n = (n ^ n >> 16) * 0x45d9f3bu;
+    n = (n ^ n >> 16) * 0x45d9f3bu;
+    return n ^ n >> 16;
+}

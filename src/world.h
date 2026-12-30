@@ -1,5 +1,5 @@
-// Turns a track into a city to drive through: ground, buildings, woods, trains,
-// signs and a small map.
+// Turns a track into a world to drive through: ground, buildings, woods, mountains,
+// trains, signs and a small map.
 #pragma once
 
 #include <vector>
@@ -23,6 +23,7 @@ struct Prop {
     bool flip = false;
     Vec2 facing;            // boards only: the way traffic goes past them
     Lamplight lit;
+    double sky = 1;         // and how much from the sky: less of it gets down between tall trees
 };
 
 // A square tower with the same front on all four sides.
@@ -57,16 +58,21 @@ struct TrainLine {
     Vector3 at(double metres) const;
 };
 
+// What the ground, the roads and everything built on them can be made of. The order is the
+// one that they are drawn in: what is in front goes first, so that little is painted twice.
+enum Ground { STONE, TARMAC, DIRT, TOWN, WILD, RIVER, SEA, GROUNDS };
+
 struct World {
     Land land;
-    Mesh ground, built;     // the land with its roads, and all that is made of concrete
+    Mesh ground[GROUNDS];
     Mesh startLine, finishLine, checkpointLine;
+    Mesh checkpointRing;    // takes the place of the posts and the banner in a tunnel
     std::vector<Prop> props;
     std::vector<Building> buildings;
     std::vector<Hanging> hangings;
     std::vector<Lamp> lamps;
     std::vector<TrainLine> trains;
-    std::vector<Vector3> fireflies;
+    std::vector<Vector3> fireflies, tunnelLamps;
     Texture2D map;
 
     void build(const Track& track);

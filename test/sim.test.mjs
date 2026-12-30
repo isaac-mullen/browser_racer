@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { BRAKE, DRIFT, drive, LEFT, newSim, NITRO, RIGHT, shortcuts, THROTTLE } from './autopilot.mjs';
+import { BRAKE, choices, DRIFT, drive, LEFT, newSim, NITRO, RIGHT, shortcuts, THROTTLE } from './autopilot.mjs';
 
 // The official tracks, and the ones for practice.
 const tracks = ['../tracks/', 'tracks/'].flatMap((folder) => readdirSync(new URL(folder, import.meta.url)).filter((file) => file.endsWith('.txt'))
@@ -12,15 +12,24 @@ const WITH_CHECKPOINT = 'width 12\n0 0\n100 0 cp\n200 0\n';
 const WIDE = 'width 40\n0 0\n5000 0\n';
 // Straight over something 10 metres high: a bridge, or a hill.
 const BRIDGE = 'width 12\n0 0\n100 0 0 bridge\n200 0 10 bridge cp\n300 0 10 bridge\n400 0 0 bridge\n600 0\n';
-const HILL = BRIDGE.replaceAll(' bridge', '');
+const TUNNEL = BRIDGE.replaceAll('bridge', 'tunnel'), HILL = BRIDGE.replaceAll(' bridge', '');
+// A bend to the right, and a way straight through the middle of it that is half as wide.
+const FORK = 'width 16\n0 0\n100 0 cp\n150 0\n260 0\n330 40\n400 90\n470 40\n540 0\n650 0\n700 0 cp\n800 0\n';
+const BRANCH = 'branch 8\n150 0\n260 -8\n330 -20\n400 -26\n470 -20\n540 -8\n650 0\n';
 const step = (sim, ticks, input) => { for (let i = 0; i < ticks; i++) sim._sim_step(input); };
 const near = (a, b, within, what) => assert.ok(Math.abs(a - b) <= within, `${what}: ${a} vs ${b}`);
 
 for (const { file, text } of tracks) {
-  test(`${file} can be finished in a sensible time without leaving the road`, async () => {
-    const run = drive(await newSim(text));
-    assert.ok(run.timeMs > 60_000 && run.timeMs < 120_000, `took ${run.timeMs} ms`);
-    assert.equal(run.offRoadTicks, 0);
+  test(`${file} can be finished in a sensible time without leaving the road, whichever way`, async () => {
+    const sim = await newSim(text), times = [];
+    for (const ways of choices(sim)) for (const drift of [false, true]) {
+      const run = drive(sim, { ways, drift });
+      assert.ok(run.timeMs > 60_000 && run.timeMs < 120_000, `took ${run.timeMs} ms by ${ways}`);
+      assert.equal(run.offRoadTicks, 0);
+      if (ways.length < 2 && drift) times.push(run.timeMs);
+    }
+    const [main, ...branches] = times;
+    for (const time of branches) assert.ok(time < main && time > main - 3000, `a branch is worth taking, but not a must: ${times}`);
   });
 
   test(`${file} is quicker with the drift key, but not by too much`, async () => {
@@ -52,21 +61,32 @@ for (const { file, text } of tracks) {
 
   test(`${file} has no overlapping road and no corner tighter than its own width`, async () => {
     const sim = await newSim(text);
-    const reach = sim._sim_half_width() + 0.8;    // road plus kerb
-    const line = Array.from({ length: sim._sim_line_count() },
-      (_, i) => ({ x: sim._sim_line_x(i), z: sim._sim_line_z(i), up: sim._sim_line_height(i), bridge: sim._sim_bridge(i) }));
-    let along = 0;
-    line.forEach((p, i) => { p.at = along += i ? Math.hypot(p.x - line[i - 1].x, p.z - line[i - 1].z) : 0; });
-    for (const a of line) for (const b of line) {
-      const gap = Math.hypot(a.x - b.x, a.z - b.z), travelled = b.at - a.at;
-      // A bridge has to leave room for a car, its camera and a lamp.
-      if ((a.bridge || b.bridge) && Math.abs(a.up - b.up) > 8.5) continue;
+    const ways = Array.from({ length: sim._sim_way_count() }, (_, way) => {
+      const first = sim._sim_way_first(way), reach = sim._sim_way_half_width(way) + 0.8;    // road plus kerb
+      const points = Array.from({ length: sim._sim_way_last(way) - first + 1 }, (_, k) => first + k).map((i) => (
+        { reach, x: sim._sim_line_x(i), z: sim._sim_line_z(i), up: sim._sim_line_height(i), apart: sim._sim_bridge(i) || sim._sim_tunnel(i) }));
+      let along = 0;
+      points.forEach((p, i) => { p.at = along += i ? Math.hypot(p.x - points[i - 1].x, p.z - points[i - 1].z) : 0; });
+      return points;
+    });
+    // A bridge or a tunnel has to leave room for a car, its camera and a lamp.
+    const touch = (a, b) => Math.hypot(a.x - b.x, a.z - b.z) <= a.reach + b.reach && !((a.apart || b.apart) && Math.abs(a.up - b.up) > 8.5);
+    for (const way of ways) for (const a of way) for (const b of way) {
       // Going round a half circle covers pi/2 times the distance across it.
-      if (travelled > reach * Math.PI + 4) assert.ok(gap > reach * 2, `road ${a.at.toFixed()} m and ${b.at.toFixed()} m in touch`);
+      if (b.at - a.at > a.reach * Math.PI + 4) assert.ok(!touch(a, b), `road ${a.at.toFixed()} m and ${b.at.toFixed()} m in touch`);
     }
+    // A branch leaves the main road once, comes back to it once and touches nothing else.
+    const [main, ...branches] = ways;
+    branches.forEach((branch, n) => {
+      const [from, to] = [sim._sim_way_from(n + 1), sim._sim_way_to(n + 1)], others = branches.filter((other) => other !== branch).flat();
+      const clear = branch.map((p) => !main.slice(from, to + 1).some((q) => touch(p, q))), out = clear.indexOf(true), back = clear.lastIndexOf(true);
+      const alone = branch.slice(out, back + 1);
+      assert.ok(clear.slice(out, back + 1).every(Boolean) && alone.length > 50, `branch ${n + 1} is by itself from point ${out} to ${back}`);
+      for (const p of alone) assert.ok(![...main.slice(0, from), ...main.slice(to + 1), ...others].some((q) => touch(p, q)), `branch ${n + 1} at ${p.at.toFixed()} m`);
+    });
   });
 
-  test(`${file} has no shortcuts across the city`, async () => {
+  test(`${file} has no shortcuts across country`, async () => {
     const [best] = shortcuts(await newSim(text));
     assert.ok(!best || best.gain < 0.1, JSON.stringify(best));
   });
@@ -176,32 +196,36 @@ test('hills and scenery are only for show', async () => {
   } });
   near(highest, 10, 0.01, 'height');
   assert.equal(run.timeMs, flat.timeMs);
-  for (let i = 0; i < sim._sim_line_count(); i++) assert.equal(sim._sim_rail(i), 0);
-  const dressed = await newSim(HILL.replace('100 0', 'scenery forest\n100 0') + 'train -50 90 3\ntrain 700 90 3\nriver 250 -90 -4\nriver 250 90 -4\n');
-  assert.equal(dressed.replay(run.inputs), run.timeMs);
+  for (let i = 0; i < sim._sim_line_count(); i++) assert.equal(sim._sim_rail(i, 0) + sim._sim_rail(i, 1), 0);
+  for (const name of ['forest', 'plaza', 'mountain', 'woods']) {
+    const dressed = await newSim(HILL.replace('100 0', `scenery ${name}\n100 0`) + 'train -50 90 3\ntrain 700 90 3\nriver 250 -90 -4\nriver 250 90 -4\nsea 700 9 -2\nsea -90 9 -2\n');
+    assert.equal(dressed.replay(run.inputs), run.timeMs);
+  }
 });
 
-test('nobody falls off a bridge, and leaning on its rail is slow', async () => {
-  const sim = await newSim(BRIDGE);
-  const across = (steering) => {
-    sim._sim_go();
-    sim._sim_step(THROTTLE);
-    sim._sim_place(50, 0, 0, 50);
-    let widest = 0;
-    for (let i = 0; i < 3000 && sim._sim_x() < 380; i++) {
-      sim._sim_step(THROTTLE | steering);
-      if (sim._sim_height() > 0) widest = Math.max(widest, Math.abs(sim._sim_z()));
+test('nobody falls off a bridge or gets through the wall of a tunnel, and leaning on them is slow', async () => {
+  for (const text of [BRIDGE, TUNNEL]) {
+    const sim = await newSim(text);
+    const across = (steering) => {
+      sim._sim_go();
+      sim._sim_step(THROTTLE);
+      sim._sim_place(50, 0, 0, 50);
+      let widest = 0;
+      for (let i = 0; i < 3000 && sim._sim_x() < 380; i++) {
+        sim._sim_step(THROTTLE | steering);
+        if (sim._sim_height() > 0) widest = Math.max(widest, Math.abs(sim._sim_z()));
+      }
+      assert.ok(sim._sim_x() >= 380, 'it gets across');
+      assert.equal(sim._sim_gates_passed(), 1);
+      return { widest, ticks: sim._sim_ticks() };
+    };
+    const straight = across(0), left = across(LEFT), right = across(RIGHT);
+    for (const lean of [left, right]) {
+      assert.ok(lean.widest < 6.8, `${lean.widest} m from the middle`);
+      assert.ok(lean.ticks > straight.ticks * 1.2, `${lean.ticks} ticks, ${straight.ticks} without leaning`);
     }
-    assert.ok(sim._sim_x() >= 380, 'it gets across');
-    assert.equal(sim._sim_gates_passed(), 1);
-    return { widest, ticks: sim._sim_ticks() };
-  };
-  const straight = across(0), left = across(LEFT), right = across(RIGHT);
-  for (const lean of [left, right]) {
-    assert.ok(lean.widest < 6.8, `${lean.widest} m from the middle`);
-    assert.ok(lean.ticks > straight.ticks * 1.2, `${lean.ticks} ticks, ${straight.ticks} without leaning`);
+    assert.equal(left.ticks, right.ticks);
   }
-  assert.equal(left.ticks, right.ticks);
 });
 
 test('holding the throttle always gets the car away from a rail', async () => {
@@ -217,18 +241,92 @@ test('holding the throttle always gets the car away from a rail', async () => {
   }
 });
 
-test('a car a little beside the road is led onto the bridge, one underneath stays below', async () => {
-  const sim = await newSim(BRIDGE);
-  sim._sim_step(THROTTLE);
-  sim._sim_place(50, 14, 0, 40);
-  step(sim, 360, THROTTLE);
-  assert.ok(sim._sim_x() > 150 && sim._sim_height() > 5 && Math.abs(sim._sim_z()) < 6.8);
+test('a car a little beside the road is led onto a bridge or into a tunnel, one that crosses it is not', async () => {
+  for (const text of [BRIDGE, TUNNEL]) {
+    const sim = await newSim(text);
+    sim._sim_step(THROTTLE);
+    sim._sim_place(50, 14, 0, 40);
+    step(sim, 360, THROTTLE);
+    assert.ok(sim._sim_x() > 150 && sim._sim_height() > 5 && Math.abs(sim._sim_z()) < 6.8);
 
-  sim._sim_place(250, -60, Math.PI / 2, 40);
-  let highest = 0;
-  for (let i = 0; i < 360; i++) { sim._sim_step(THROTTLE); highest = Math.max(highest, sim._sim_height()); }
-  assert.ok(sim._sim_z() > 20, 'it drove right through');
-  assert.equal(highest, 0);
+    sim._sim_place(250, -60, Math.PI / 2, 40);
+    let highest = 0;
+    for (let i = 0; i < 360; i++) { sim._sim_step(THROTTLE); highest = Math.max(highest, sim._sim_height()); }
+    assert.ok(sim._sim_z() > 20, 'it drove right through');
+    assert.equal(highest, 0);
+  }
+});
+
+test('a rail can stand on one side only, and further from the road', async () => {
+  for (const [rails, side, gap] of [['left', -1, 0.7], ['right', 1, 0.7], ['left 12', -1, 12], ['right 4', 1, 4]]) {
+    const sim = await newSim(`width 12\n0 0\nrails ${rails}\n100 0\nrails none\n900 0\n1000 0\n`);
+    // How far to that side the car gets when it steers there all the time.
+    const furthest = (to) => {
+      sim._sim_go();
+      sim._sim_place(200, 0, 0, 40);
+      let most = 0;
+      for (let i = 0; i < 240; i++) { sim._sim_step(THROTTLE | (to > 0 ? RIGHT : LEFT)); most = Math.max(most, to * sim._sim_z()); }
+      return most;
+    };
+    near(furthest(side), 6.8 + gap - 0.95, 0.5, `rails ${rails}`);
+    assert.ok(furthest(-side) > 25, `${furthest(-side)} m where there is none`);
+  }
+});
+
+test('a rail moves over gently where it has to stand elsewhere', async () => {
+  const sim = await newSim('width 12\n0 0\nrails both 8\n100 0\nrails both\n300 0\nrails both 8\n500 0\nrails none\n700 0\n900 0\n');
+  for (const side of [0, 1]) {
+    const rail = Array.from({ length: sim._sim_line_count() }, (_, i) => sim._sim_rail(i, side));
+    near(rail[100], 14.8, 1e-9, 'first'); near(rail[200], 7.5, 1e-9, 'then'); near(rail[300], 14.8, 1e-9, 'and again');
+    for (let i = 1; i < rail.length; i++) if (rail[i] && rail[i - 1]) {
+      const metres = sim._sim_line_x(i) - sim._sim_line_x(i - 1);
+      assert.ok(Math.abs(rail[i] - rail[i - 1]) <= 0.2 * metres + 1e-9, `from ${rail[i - 1]} to ${rail[i]} within ${metres} m`);
+    }
+  }
+});
+
+test('a branch is a road that the driver may take or not', async () => {
+  const sim = await newSim(FORK + BRANCH), alone = drive(await newSim(FORK)), seen = [];
+  assert.deepEqual(choices(sim), [[], [1]]);
+  const main = drive(sim);
+  assert.deepEqual([main.timeMs, main.offRoadTicks], [alone.timeMs, 0], 'the main road is the same as ever');
+  const branch = drive(sim, { ways: [1], onTick() {
+    const way = sim._sim_way(sim._sim_segment());
+    if (seen.at(-1) !== way) seen.push(way);
+    assert.equal(sim._sim_missed_gate(), 0);
+  } });
+  assert.deepEqual(seen, [0, 1, 0]);
+  assert.equal(branch.offRoadTicks, 0);
+  assert.ok(branch.timeMs > 0 && branch.timeMs < main.timeMs - 500, `${branch.timeMs} and ${main.timeMs} ms`);
+  assert.equal(sim._sim_gates_passed(), 3);
+  assert.equal(sim.replay(branch.inputs), branch.timeMs);
+
+  // On the branch the driver hears of a checkpoint missed before it, and only of that.
+  for (const x of [100, 101]) {
+    sim._sim_go();
+    sim._sim_place(x - 0.5, 0, 0, 40); step(sim, 6, THROTTLE);
+    sim._sim_place(400, -26, 0, 40); step(sim, 6, THROTTLE);
+    assert.equal(sim._sim_way(sim._sim_segment()), 1);
+    assert.equal(sim._sim_missed_gate(), x > 100 ? 1 : 0);
+  }
+});
+
+test('a branch is as wide as it says, and dirt is slower than a road but no trap', async () => {
+  const times = [];
+  for (const kind of ['', ' dirt']) {
+    const sim = await newSim(FORK + BRANCH.replace('branch 8', 'branch 8' + kind)), dirt = kind ? sim.tuned('dirt') : 0;
+    const offRoad = (z) => { sim._sim_go(); sim._sim_place(400, z, 0, 0); sim._sim_step(0); return sim._sim_off_road(); };
+    for (const side of [-1, 1]) {
+      assert.equal(offRoad(-26 + side * 4.7), dirt, 'road and kerb');
+      assert.ok(offRoad(-26 + side * 6) > dirt && offRoad(-26 + side * 6) < 1, 'its edge');
+      assert.equal(offRoad(-26 + side * 20), 1, 'and beyond');
+    }
+    const run = drive(sim, { ways: [1] });
+    assert.equal(run.offRoadTicks, 0);
+    times.push(run.timeMs);
+  }
+  const [road, dirt] = times, main = drive(await newSim(FORK)).timeMs;
+  assert.ok(dirt > road + 100 && dirt < main, `${road} ms by road, ${dirt} by dirt, ${main} the long way round`);
 });
 
 test('a moment beside the road costs little, staying there costs a lot', async () => {
@@ -761,8 +859,18 @@ test('broken track files are refused with a reason', async () => {
     ['width 12\n' + '#'.repeat(200) + '\n', /long/],
     ['width 12\n0 0\n50 0 300\n90 0\n', /range/], ['width 12\n0 0\n50 0 8 bridge\n', /cannot be on a bridge/],
     ['width 12\n0 0\n50 0 8 bridge\n90 0 8 bridge\n140 0\n', /needs a checkpoint/], ['width 12\n0 0\n50 0\nloop 20 20\n90 20\n', /expected/],
-    ['width 12\nscenery moon\n0 0\n50 0\n', /city, forest or plaza/], ['width 12\n0 0\n50 0\ntrain 0 9\n', /expected/],
+    ['width 12\nscenery moon\n0 0\n50 0\n', /city, forest, plaza, mountain or woods/], ['width 12\n0 0\n50 0\ntrain 0 9\n', /expected/],
     ['width 12\n0 0\n50 0\nriver 0 9 1\n', /at least two/], ['width 12\n0 0\n50 0\ntrain 0 9 1\n\ntrain 9 9 1\n', /at least two/],
-  ]) assert.match(sim.load(text) || 'accepted', reason, JSON.stringify(text.slice(0, 40)));
+    ['width 12\n0 0\n50 0\nsea 0 9 1\n', /at least two/], ['width 12\n0 0\n50 0\nsea 0 9 1\nsea 0 9 1\n', /close/],
+    ['width 12\n0 0\n50 0 8 tunnel\n', /in a tunnel/], ['width 12\n0 0\n50 0 8 tunnel\n90 0 8 tunnel\n140 0\n', /needs a checkpoint/],
+    ['width 12\n0 0\n50 0 0 cp cp\n90 0\n', /after a point/], ['width 12\nrails up\n0 0\n50 0\n', /none, left, right or both/],
+    ...['0', '30', 'nan', '-4'].map((gap) => [`width 12\nrails left ${gap}\n0 0\n50 0\n`, /between 0.7 and 20/]),
+    // Branches
+    ['branch 8', /three points/], ['branch 8 mud', /expected/], [BRANCH.replace('8', '3'), /6 wide/], [BRANCH.replace('8', '17'), /no wider/],
+    [BRANCH.replace('150', '151'), /begin on a point/], [BRANCH.replace('650', '651'), /end on a later one/], [BRANCH.replace('150', '0'), /begin on a point/],
+    [BRANCH.replace('650', '800'), /end on a later one/], ['branch 8\n650 0\n400 -26\n150 0', /end on a later one/], [BRANCH + BRANCH, /before the next/],
+    [BRANCH.replace('-26', '-26 0 cp'), /no checkpoint on a branch/], [BRANCH.replace('650', '700'), /no checkpoint beside/], ['branch 8\n'.repeat(8), /too many branches/],
+    [BRANCH.replace('470', 'rails right\n470'), /rails are in the way/], ['branch 8\n150 0\n400 -26 9 bridge\n650 0', null], ['# nothing', null],
+  ].map(([text, reason]) => /^(branch|#)/.test(text) ? [FORK + text, reason ?? /accepted/] : [text, reason])) assert.match(sim.load(text) || 'accepted', reason, JSON.stringify(text.replace(FORK, '')));
   assert.equal(sim.load('# note\r\nwidth 12\r\n\r\n0 0\r\n50 0 cp\r\n100 0\r\n'), '');
 });

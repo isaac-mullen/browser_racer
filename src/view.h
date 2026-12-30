@@ -55,7 +55,7 @@ struct View {
 
     // Sends 3D drawing through this view until EndMode3D(). The nearer it begins, the
     // less well it can tell apart what is far away.
-    void begin3D(double nearest = 1.5, double furthest = 900) const {
+    void begin3D(double nearest = 1.5, double furthest = 6000) const {
         BeginMode3D(Camera3D{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, 60, CAMERA_PERSPECTIVE});
         const double k = nearest / focal, side = width / 2.0 * k;
         rlSetMatrixProjection(MatrixFrustum(-side, side, -(height - horizon) * k, horizon * k, nearest, furthest));
