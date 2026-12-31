@@ -2,7 +2,7 @@
   "name": "browser-racer",
   "private": true,
   "type": "module",
-  "homepage": "https://isaac-mullen.github.io/browser_racer/",
+  "homepage": "https://isaac-mullen.itch.io/browser-racer",
   "engines": { "node": ">=24" },
   "scripts": {
     "build": "./build.sh",

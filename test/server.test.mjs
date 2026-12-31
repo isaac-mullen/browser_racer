@@ -17,7 +17,7 @@ import { createGameServer } from '../server/server.mjs';
 import { drive, newSim } from './autopilot.mjs';
 
 const SECOND = 1000, MINUTE = 60 * SECOND, HOUR = 60 * MINUTE, YEAR = 365 * 24 * HOUR;
-const PAGE = 'https://isaac-mullen.github.io';      // one of those in wrangler.jsonc
+const PAGE = 'https://html-classic.itch.zone';      // one of those in wrangler.jsonc
 const tracks = readTracks(), practice = readTracks('test/tracks/');
 const folder = mkdtempSync(join(tmpdir(), 'racer-'));
 after(() => rmSync(folder, { recursive: true, force: true }));
@@ -44,7 +44,7 @@ async function thisComputer(database, clock) {
   await new Promise((ready) => server.listen(0, '127.0.0.1', ready));
   const url = `http://127.0.0.1:${server.address().port}`;
   return {
-    url, page: url, empty() { change(database, 'DELETE FROM scores'); },
+    url, page: url, empty(table) { change(database, `DELETE FROM ${table}`); },
     stop: () => new Promise((stopped) => { server.close(stopped); server.closeAllConnections(); }),
   };
 }
@@ -70,7 +70,7 @@ async function cloudflare(database, clock) {
   });
   return {
     url, page: PAGE, async stop() { child.kill(); await once(child, 'exit'); },
-    empty: () => fetch(url + '/api/boards', { method: 'POST', body: '{}', headers: { origin: PAGE, 'x-time': clock.now, 'x-empty': 'yes' } }),
+    empty: (table) => fetch(url + '/api/boards', { method: 'POST', body: '{}', headers: { origin: PAGE, 'x-time': clock.now, 'x-empty': table } }),
   };
 }
 
@@ -85,7 +85,7 @@ for (const [place, start] of Object.entries(places)) {
   const on = (what, check) => test(`${place}: ${what}`, async () => {
     server ??= await start(database, clock);
     clock.now += HOUR;
-    await server.empty();
+    await server.empty('scores');
     await check();
   });
   after(() => server?.stop());
@@ -101,13 +101,13 @@ for (const [place, start] of Object.entries(places)) {
     return ask('/api/run', { track: track.name, mark: track.mark, player: id(player), name: `P${player}`, inputs: base64(inputs), ...extra });
   };
   const board = async (player, { name } = tracks[0]) => (await ask('/api/boards', player ? { player: id(player) } : {})).boards[name];
-  const none = ({ mark }) => ({ mark, total: 0, you: 0, ghost: false, rows: [] });
+  const none = ({ mark }) => ({ mark, total: 0, you: 0, ghost: 0, rows: [] });
   const ghost = ({ name } = tracks[0]) => ask('/api/ghost', { track: name });
 
   on('the server drives the run again and ranks the time it gets', async () => {
     const run = lap(0.9), [first, ...others] = tracks, empty = Object.fromEntries(tracks.map((track) => [track.name, none(track)]));
     assert.deepEqual(await ask('/api/boards', { player: id(1) }), { status: 200, boards: empty });
-    const boards = { ...empty, [first.name]: { mark: first.mark, total: 1, you: 1, ghost: true, rows: [{ rank: 1, name: 'Ann', timeMs: run.timeMs }] } };
+    const boards = { ...empty, [first.name]: { mark: first.mark, total: 1, you: 1, ghost: run.timeMs, rows: [{ rank: 1, name: 'Ann', timeMs: run.timeMs }] } };
     assert.deepEqual(await submit(1, run, { name: 'Ann' }), { status: 200, timeMs: run.timeMs, boards });
     assert.deepEqual(await ask('/api/boards', { player: id(1) }), { status: 200, boards });
     assert.ok(others.length > 0);
@@ -167,18 +167,18 @@ for (const [place, start] of Object.entries(places)) {
     assert.deepEqual(await board(), { ...answer, you: 0 });
   });
 
-  on('the ghost of a track is the run of whoever is first, until someone is faster', async () => {
+  on('the ghost of a track is its quickest run, and only one is ever kept', async () => {
     const slow = lap(0.6), middle = lap(0.75), fast = lap(0.9), nobody = { status: 404, error: 'There is no ghost on this track.' };
     assert.deepEqual(await ghost(), nobody);
     for (const [player, run, first] of [[1, slow, slow], [2, lap(0.5), slow], [3, middle, middle], [1, slow, middle], [2, middle, middle], [2, fast, fast], [3, lap(0.75), fast]]) {
-      assert.equal((await submit(player, run)).boards[tracks[0].name].ghost, true);
+      assert.equal((await submit(player, run)).boards[tracks[0].name].ghost, first.timeMs);
       assert.deepEqual(await ghost(), { status: 200, timeMs: first.timeMs, recording: recorded(first) });
     }
     // Every track has its own, and keeps no other.
     for (const track of tracks.slice(1)) {
-      assert.deepEqual([(await board(1, track)).ghost, await ghost(track)], [false, nobody]);
+      assert.deepEqual([(await board(1, track)).ghost, await ghost(track)], [0, nobody]);
       const run = lap(0.9, track);
-      assert.equal((await submit(1, run, { track })).boards[track.name].ghost, true);
+      assert.equal((await submit(1, run, { track })).boards[track.name].ghost, run.timeMs);
       assert.deepEqual(await ghost(track), { status: 200, timeMs: run.timeMs, recording: recorded(run, track) });
     }
     assert.equal((await ghost()).timeMs, fast.timeMs);
@@ -218,6 +218,26 @@ for (const [place, start] of Object.entries(places)) {
     ]) assert.equal(own((await submit(1, lap(0.9), { name: sent })).boards[tracks[0].name]).name, kept);
   });
 
+  on('a track whose times are older than ghosts gets one from the next run, however slow', async () => {
+    const best = lap(0.9), middle = lap(0.75), slow = lap(0.6), { name } = tracks[0];
+    await submit(1, best);
+    await submit(2, middle);
+    await server.empty('ghosts');
+    clock.now += 2 * MINUTE;
+    const before = await board(1);
+    assert.deepEqual([before.total, before.ghost, (await ghost()).status], [2, 0, 404]);
+    // Neither of these beats their own best, so the times on the board stay as they are.
+    for (const [player, run, kept] of [[1, lap(0.5), lap(0.5)], [2, slow, slow], [1, lap(0.5), slow], [1, lap(0.7), lap(0.7)]]) {
+      assert.deepEqual((await submit(player, run)).boards[name], { ...before, you: player, ghost: kept.timeMs });
+      assert.deepEqual(await ghost(), { status: 200, timeMs: kept.timeMs, recording: recorded(kept) });
+      clock.now += 2 * MINUTE;      // and it is still there when the tables are read again
+      assert.equal((await board(player)).ghost, kept.timeMs);
+    }
+    const fast = lap(0.95);
+    assert.deepEqual((await submit(3, fast)).boards[name].rows.map(({ timeMs }) => timeMs), [fast, best, middle].map(({ timeMs }) => timeMs));
+    assert.equal((await ghost()).timeMs, fast.timeMs);
+  });
+
   on('times and ghosts stay for good, through years and restarts', async () => {
     for (const track of tracks) for (const [player, pace] of [[1, 0.75], [2, 0.9]]) await submit(player, lap(pace, track), { track });
     const all = async () => [await ask('/api/boards', { player: id(1) }), await Promise.all(tracks.map(ghost))], before = await all();
@@ -250,7 +270,7 @@ for (const [place, start] of Object.entries(places)) {
 
   on('only the game\'s own pages may ask', async () => {
     const at = async (origin) => send('/api/boards', { body: '{}', headers: { origin } });
-    if (place === 'Cloudflare') for (const origin of [PAGE, 'https://html-classic.itch.zone', 'https://html.itch.zone']) {
+    if (place === 'Cloudflare') for (const origin of [PAGE, 'https://html.itch.zone']) {
       const { status, headers } = await at(origin);
       assert.equal(status, 200);
       assert.equal(headers.get('access-control-allow-origin'), origin);
@@ -258,7 +278,7 @@ for (const [place, start] of Object.entries(places)) {
       assert.equal(headers.get('cache-control'), 'no-store');
       assert.equal(headers.get('x-content-type-options'), 'nosniff');
     }
-    for (const origin of ['https://example.com', 'null', 'http://isaac-mullen.github.io', 'https://isaac-mullen.github.io.example.com',
+    for (const origin of ['https://example.com', 'null', 'https://isaac-mullen.github.io', 'https://itch.io',
       'https://itch.zone.example.com', 'https://exampleitch.zone', 'http://html.itch.zone', 'http://localhost', 'http://127.0.0.1.example.com']) {
       const { status, headers } = await at(origin);
       assert.equal(status, 403, origin);
@@ -337,7 +357,7 @@ test('what you change in the table by hand shows up a minute later', async (t) =
   assert.equal((await ask('/api/run', { track: name, mark, player: id(1), name: 'P1', inputs: base64(lap(0.6).inputs) })).you, 2);
 });
 
-test('no recording is kept but that of the first on each track', () => {
+test('one recording is kept for each track, and only a quicker one replaces it', () => {
   const file = new DatabaseSync(':memory:'), scores = openScores((statement, ...values) => file.prepare(statement).all(...values));
   const kept = () => file.prepare('SELECT track, player, time_ms, recording FROM ghosts ORDER BY track').all().map((row) => Object.values(row).join(' '));
   let recorded = 0;
@@ -348,13 +368,12 @@ test('no recording is kept but that of the first on each track', () => {
   assert.deepEqual([kept(), recorded], [['a ann 70 run 1', 'b ann 90 run 2'], 2], 'no slower run is even recorded, nor one that is as fast');
   save('a', 'bob', 60, 3), save('b', 'ann', 85, 3);
   assert.deepEqual(kept(), ['a bob 60 run 3', 'b ann 85 run 4']);
-  // If you delete the time of whoever is first, the ghost goes with it. The next to be first brings a new one.
+  // If you delete the time of whoever drove it, the ghost goes with it. The next run brings a new one.
   file.exec("DELETE FROM scores WHERE player = 'bob'");
-  assert.deepEqual([scores.board('a', '', MINUTE + 3).ghost, scores.ghost('a', MINUTE + 3), kept()], [false, undefined, ['b ann 85 run 4']]);
-  save('a', 'dan', 75, MINUTE + 4);
-  assert.equal(scores.board('a', '', MINUTE + 4).ghost, false);
-  save('a', 'dan', 65, MINUTE + 5);
-  assert.deepEqual([scores.board('a', '', MINUTE + 5).ghost, { ...scores.ghost('a', MINUTE + 5) }], [true, { timeMs: 65, recording: 'run 5' }]);
+  assert.deepEqual([scores.board('a', '', MINUTE + 3).ghost, scores.ghost('a', MINUTE + 3), kept()], [0, undefined, ['b ann 85 run 4']]);
+  save('a', 'dan', 75, MINUTE + 4), save('a', 'eve', 76, MINUTE + 4), save('a', 'dan', 65, MINUTE + 5);
+  assert.deepEqual([kept(), recorded], [['a dan 65 run 6', 'b ann 85 run 4'], 6]);
+  assert.deepEqual([scores.board('a', '', 3 * MINUTE).ghost, { ...scores.ghost('a', 3 * MINUTE) }], [65, { timeMs: 65, recording: 'run 6' }]);
 });
 
 test('a big table is read less often, as Cloudflare counts the rows', () => {

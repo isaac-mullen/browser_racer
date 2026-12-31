@@ -11,8 +11,8 @@
   "durable_objects": { "bindings": [{ "name": "LEADERBOARD", "class_name": "Leaderboard" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Leaderboard"] }],
 
-  // The pages that may use the leaderboard. Games on itch.io run on itch.zone.
-  "vars": { "PAGES": ["https://isaac-mullen.github.io", "https://*.itch.zone"] },
+  // The pages that may use the leaderboard: games on itch.io run on itch.zone.
+  "vars": { "PAGES": ["https://*.itch.zone"] },
 
   // Nothing about visitors is kept, and there is only the one address.
   "observability": { "enabled": false },

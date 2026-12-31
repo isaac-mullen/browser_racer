@@ -1,6 +1,6 @@
-// Racing against the ghost of whoever is first on a track, if the box in the menu is ticked.
+// Racing against the ghost of a track, its quickest run, if the box in the menu is ticked.
 // The leaderboard says which tracks have one, and the game shows it.
-import { $, show, storage } from './page.js';
+import { $, formatTime, show, storage } from './page.js';
 
 const PATIENCE = 10_000;    // ms until it asks again for a run that did not come
 
@@ -41,7 +41,7 @@ export function openGhosts(game, boards) {
         shown = now;
         box.disabled = !there;
         box.checked = !!there && wanted;
-        show('ghost-note', there === 0 ? 'No ghost yet' : 'Race the ghost of #1');
+        show('ghost-note', there ? `Race ghost ${formatTime(there)}` : there === 0 ? 'No ghost yet' : 'Race ghost');
       }
       // It never changes in the middle of a run. But it may come late, as the game knows
       // where it is by then.

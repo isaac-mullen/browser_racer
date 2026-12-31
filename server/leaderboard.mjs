@@ -1,6 +1,6 @@
 // The leaderboard's rules, the same on your own computer and on Cloudflare: what may
-// be asked, and what a run is worth. There is a board for every track, and a ghost of
-// whoever is first on it.
+// be asked, and what a run is worth. There is a board for every track, and one ghost,
+// the quickest run on it.
 const MAX_BODY = 52_000;            // bytes: the longest allowed run takes 48,200
 const REQUESTS_PER_MINUTE = 100;    // from one address, which may be a whole school
 const RUN = 5;                      // how many of those a run counts as, which slows down anyone who floods a board with made-up players

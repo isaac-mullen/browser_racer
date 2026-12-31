@@ -2,17 +2,15 @@
 // and gives a new one time to appear. It leaves nothing on the boards.
 //
 // Usage: node server/check.mjs https://browser-racer.name.workers.dev
-import { readFileSync } from 'node:fs';
 import { setTimeout as pause } from 'node:timers/promises';
-import { readTracks, ROOT } from './files.mjs';
+import { readTracks } from './files.mjs';
 
 const server = process.argv[2], tracks = readTracks();
-const { homepage } = JSON.parse(readFileSync(new URL('package.json', ROOT), 'utf8'));
 
 async function ask(what, question) {
   const response = await fetch(`${server}/api/${what}`, {
     method: 'POST', body: JSON.stringify(question), signal: AbortSignal.timeout(10_000),
-    headers: { origin: new URL(homepage).origin, 'user-agent': 'browser-racer-check' },
+    headers: { origin: 'https://html-classic.itch.zone', 'user-agent': 'browser-racer-check' },
   });
   return { status: response.status, ...await response.json() };
 }

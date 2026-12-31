@@ -1,7 +1,7 @@
 # Browser Racer
 
 A small time trial for the browser. Pick a track, race against the clock, and your best
-time goes on that track's leaderboard, where it stays. Whoever is first on a track can be
+time goes on that track's leaderboard, where it stays. The quickest run on each track can be
 raced as a ghost.
 
 The arrow keys or WASD drive, Space drifts, the left Shift key is nitrous and R starts
@@ -32,26 +32,26 @@ not count. To keep new values, copy them into `Tuning` in `src/sim.h` and rebuil
 
 ## Put it online
 
-The page is nothing but files, so GitHub Pages and itch.io can both serve it. They cannot
-store times, so the leaderboard runs on Cloudflare, on its free plan.
+The game is played on itch.io: <https://isaac-mullen.itch.io/browser-racer>. The page there
+is nothing but files and cannot store times, so the leaderboard runs on Cloudflare, on its
+free plan.
 
-**The first time** you need two things:
+**The first time** you need two free accounts:
 
-1. A free account at [dash.cloudflare.com/sign-up](https://dash.cloudflare.com/sign-up).
-   It asks for no card. Confirm your email address with the link they send.
-2. The GitHub command line tool, logged in: `gh auth login`.
+1. One at [dash.cloudflare.com/sign-up](https://dash.cloudflare.com/sign-up). It asks for no
+   card. Confirm your email address with the link they send.
+2. One at [itch.io](https://itch.io), with a project for the game: see below.
 
-**Then, and after every change:**
+**Then, and after every change**, in a terminal:
 
 ```sh
 ./publish.sh
 ```
 
 It builds and tests everything, puts the leaderboard on Cloudflare and waits until it
-answers, packs both builds, asks once more, and puts the page on GitHub Pages:
-<https://isaac-mullen.github.io/browser_racer/>. The first time it also opens the browser
-so that you can log in to Cloudflare. Your login stays on your computer and is never part
-of what goes online.
+answers, asks once more, uploads the game to itch.io and waits until players get it. The
+first time it also opens the browser so that you can log in to both. Your logins stay on
+your computer and are never part of what goes online.
 
 The leaderboard's address is brand new then, and it can take up to half an hour until your
 computer finds it. The script waits for that. If it stops for any reason, just run it again:
@@ -64,20 +64,23 @@ and run `./publish.sh` again.
 
 ### itch.io
 
-`./publish.sh` also leaves `dist/browser-racer-itch.zip` behind. It is the same game and
-shares the leaderboard with the one on GitHub, but itch.io adds a script of its own, which
-this build allows. On itch.io, create a new project with these settings:
+The upload is done by [butler](https://itch.io/docs/butler/), itch.io's own tool, which
+`./setup.sh` fetches. The project on itch.io needs these settings:
 
 | Setting | Choice |
 |---|---|
 | Kind of project | HTML |
-| Uploads | `dist/browser-racer-itch.zip`, with *This file will be played in the browser* ticked |
+| Uploads | the one called *html5*, with *This file will be played in the browser* ticked, and no other |
 | Embed options | *Click to launch in fullscreen*: it fills the window, while a frame in the page gets cut off on a small laptop |
 | Mobile friendly | off, as the game needs a keyboard |
 | Cover image | `promo/cover.png` |
 
-After a change to a track, the physics or the leaderboard, upload the new file as well.
-Until then the version on itch.io can be played, but says that there is a new one.
+The upload called *html5* only appears once `./publish.sh` has uploaded something. So the
+first time, tick it while the script is waiting, delete any older upload and save the page.
+Later uploads take its place by themselves. The title, the texts and the cover are only
+ever changed on itch.io.
+
+If the project's address on itch.io changes, change `homepage` in `package.json` as well.
 
 ### Look after the leaderboards
 
@@ -101,23 +104,23 @@ within a minute of any change you make there.
 - **Start one board over**, for example after changing its track so much that the old times
   are no longer fair: `DELETE FROM scores WHERE track = 'skyline'`
 
-A second table, `ghosts`, holds one run for each track, that of whoever is first. It looks
-after itself: a new first place takes over the row, and no other run is ever kept. If you
-delete the time of whoever is first, their ghost goes too. That track then has none until
-someone beats all the times that are left, or sets the first one.
+A second table, `ghosts`, holds one run for each track, the quickest one. It looks after
+itself: a track without a ghost takes the next run that someone finishes, then only a quicker
+one replaces it, and no other run is ever kept. If you delete the time of whoever drove it,
+the ghost goes too, and the next run brings a new one.
 
 On your own computer, the same tables are in the file `data/scores.db`.
 
 The tables belong to the names in `wrangler.jsonc`. If `browser-racer` or `Leaderboard`
 changes there, the next `./publish.sh` starts with empty ones.
 
-Another address for the page, such as a domain of your own, has to be added to `PAGES` in
-`wrangler.jsonc` and as `homepage` in `package.json`.
+Only pages on itch.io may use the leaderboard. Any other address would have to be added to
+`PAGES` in `wrangler.jsonc`.
 
 `node server/check.mjs https://browser-racer.NAME.workers.dev` tells whether the leaderboard
 is up and runs the same version as your files. To take it off the web, with all times on it,
-run `npx wrangler delete`. In the repository's settings on GitHub, *Pages* does the same for
-the page.
+run `npx wrangler delete`. The game itself comes off the web in the project's settings on
+itch.io.
 
 ## How it is protected
 
@@ -126,12 +129,12 @@ the page.
   one that counts. A ghost only tells where the car was and not which keys were pressed, so
   it cannot simply be handed in again under another name.
 - **Nothing a player types can run.** Names are only ever shown as text, and the page
-  refuses every script that is not its own, or itch.io's in the build for there.
+  refuses every script that is not its own or itch.io's.
 - **The leaderboard only answers the game's own pages**, checks everything it is sent,
   takes no more than 52 kB at a time, and 100 requests or 20 runs a minute from one address.
 - **There are no secrets in here**, and nothing to log in to in the game.
-- **It keeps very little:** a nickname, a random id and the best time on each track, and the
-  run of whoever is first there. Addresses are only counted in memory, for a minute. The game
+- **It keeps very little:** a nickname, a random id and the best time on each track, and one
+  run for each track, the quickest. Addresses are only counted in memory, for a minute. The game
   sets no cookies.
 
 What it cannot do:
@@ -255,7 +258,7 @@ Players who still have an old page open are asked to reload it.
 | Leaderboard rules and storage | `server/leaderboard.mjs`, `server/scores.mjs` |
 | The leaderboard on Cloudflare | `server/worker.mjs`, `wrangler.jsonc` |
 | The game and leaderboard on your computer | `server/server.mjs` |
-| The two builds for the web | `pack.mjs` |
+| What goes to itch.io | `pack.mjs` |
 
 All leaderboards are one SQLite table with one row per player and track, and the ghosts are
 another with one row per track. On your computer both are in the file `data/scores.db`. On

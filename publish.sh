@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Puts the game online, and later every change to it: the leaderboard on Cloudflare and
-# the page on GitHub Pages. It also packs the file for itch.io. See README.md for what
-# you need the first time.
+# the game on itch.io. See README.md for what you need the first time.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -15,7 +14,17 @@ if ! recent; then
   [ -z "$newest" ] || PATH="$newest:$PATH"
 fi
 recent || stop 'This needs Node 24 or newer. With nvm: nvm install 26'
-gh auth status >/dev/null 2>&1 || stop 'Please log in to GitHub first: gh auth login'
+
+page=$(node -p 'require("./package.json").homepage')
+[[ $page =~ ^https://([a-z0-9_-]+)\.itch\.io/([a-z0-9_-]+)$ ]] || stop "homepage in package.json should be the game's address on itch.io, not $page"
+target=${BASH_REMATCH[1]}/${BASH_REMATCH[2]}:html5
+butler=third_party/butler/butler
+[ -x "$butler" ] || stop 'Run ./setup.sh first: it fetches butler, which uploads to itch.io.'
+# Without a terminal, this only says whether there is a login already.
+if ! "$butler" login </dev/null >/dev/null 2>&1; then
+  [ -t 0 ] || stop "Please log in to itch.io first, in a terminal: $butler login"
+  "$butler" login
+fi
 
 step 'Building and testing'
 npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
@@ -42,38 +51,29 @@ node server/check.mjs "https://$host"
 step 'Packing'
 node pack.mjs "https://$host"
 
-step 'The page, on GitHub Pages'
+version=$(basename dist/*/)
+
+step 'The game, on itch.io'
 if [ -t 0 ]; then
   echo "Everyone who opens the game can see the leaderboard's address: https://$host"
-  read -rp 'Put the page online now? [y/N] ' answer
-  [[ $answer == [yY]* ]] || stop 'The page has not gone online. To change the name in the address, see README.md.'
+  read -rp "Upload it to $page now? [y/N] " answer
+  [[ $answer == [yY]* ]] || stop 'The game on itch.io has not changed.'
 fi
-# The branch gh-pages holds nothing but the packed page, always as a single commit.
-source=$(git describe --always --dirty)
-export GIT_INDEX_FILE=$PWD/build/pages.index
-rm -f "$GIT_INDEX_FILE"
-git --git-dir="$(git rev-parse --absolute-git-dir)" --work-tree=dist/github-pages add --all --force
-commit=$(git commit-tree "$(git write-tree)" -m "The game as of $source")
-unset GIT_INDEX_FILE
-git push --quiet --force origin "$commit:refs/heads/gh-pages"
+"$butler" push --if-changed --userversion "$version" dist "$target"
 
-# GitHub may switch Pages on by itself when it sees a branch of that name.
-shown() { gh api 'repos/{owner}/{repo}/pages' --jq .source.branch 2>/dev/null; }
-show() { gh api 'repos/{owner}/{repo}/pages' --silent -X "$1" -f 'source[branch]=gh-pages' -f 'source[path]=/'; }
-if ! branch=$(shown); then
-  show POST || [ "$(shown)" = gh-pages ]
-elif [ "$branch" != gh-pages ]; then
-  show PUT
-fi
-
-page=$(node -p 'require("./package.json").homepage')
-version=$(basename dist/github-pages/*/)
-echo 'Waiting until GitHub shows it. The first time can take a few minutes.'
+# The game runs in a frame, whose address is on its page and changes with every upload.
+shown() {
+  local frame
+  frame=$(curl -fsS -m 20 "$page" | grep -oE 'https://html[a-z-]*\.itch\.zone/html/[^"&]+' | head -1) || return
+  curl -fsS -m 20 "$frame" | grep -q "$version/main.js"
+}
+echo 'Waiting until players get it.'
 for ((i = 0; i < 60; i++)); do
-  if [[ $(curl -fsS "$page" 2>/dev/null) == *"$version"* ]]; then
-    printf '\nThe game is online:  %s\nFor itch.io, upload: %s\n' "$page" "$PWD/dist/browser-racer-itch.zip"
+  if shown 2>/dev/null; then
+    printf '\nThe game is online: %s\n' "$page"
     exit
   fi
+  [ "$i" != 6 ] || echo 'If this is the first upload with this script, choose it on the page now: see "itch.io" in README.md.'
   sleep 5
 done
-stop "GitHub is still working on it. Look at $page in a few minutes."
+stop "It is uploaded, but $page does not show it yet. See \"itch.io\" in README.md, or look again in a few minutes."

@@ -29,6 +29,9 @@ export function openBoards(leaderboard, tracks, onBest) {
   // { mark, timeMs, splits, inputs } or null for each track. The splits are missing if only
   // the leaderboard still knew the time, and the inputs are there until it has the run.
   const bests = new Map(tracks.map((track) => [track, readBest(track)]));
+  // Runs that are not your best, but may be the quickest that the leaderboard gets to see, and
+  // so the ghost: { timeMs, inputs }. They are only worth a try and forgotten with the page.
+  const spare = new Map();
   let known;                  // what the leaderboard said last, by the tracks' names, see server/scores.mjs
   let trouble = '';           // or why it did not
   let track, size = '';       // what is on show: 'small' in the menu, 'full' after a race, or nothing
@@ -48,16 +51,17 @@ export function openBoards(leaderboard, tracks, onBest) {
     return { status: response.status, ...await response.json() };
   }
 
-  // Sends every best run that the leaderboard does not have yet, one after the other, and
+  // Sends every run that the leaderboard should have and does not yet, one after the other, and
   // otherwise asks how the boards look now. What could not be sent simply goes next time.
   async function sync() {
-    const unsent = tracks.filter((track) => bests.get(track)?.inputs);
+    const unsent = [bests, spare].flatMap((runs) => tracks.map((track) => [track, runs.get(track)])).filter(([, run]) => run?.inputs);
     trouble = '';
     try {
       if (!unsent.length) take(await ask('boards'));
-      for (const track of unsent) {
-        const run = bests.get(track), { name, mark } = track;
+      for (const [track, run] of unsent) {
+        const { name, mark } = track;
         const answer = await ask('run', { track: name, mark, inputs: run.inputs }, { keepalive: true });    // arrives even if the page is closed right now
+        if (spare.get(track) === run) spare.delete(track);
         if (bests.get(track) === run) {         // and not a better one by now
           if (answer.status === 200) keep(track, { mark, timeMs: run.timeMs, splits: run.splits });
           if (answer.status === 400 || answer.status === 422) keep(track, null);        // it proves nothing, and never will
@@ -65,7 +69,7 @@ export function openBoards(leaderboard, tracks, onBest) {
         take(answer);
       }
     } catch {
-      trouble = unsent.length ? 'No connection. Your time will be sent later.' : 'No connection.';
+      trouble = [...bests.values()].some((best) => best?.inputs) ? 'No connection. Your time will be sent later.' : 'No connection.';
     }
     draw();
   }
@@ -144,14 +148,16 @@ export function openBoards(leaderboard, tracks, onBest) {
   for (const [track, best] of bests) onBest(track, best?.timeMs);
   syncSoon();
 
+  // The time of the ghost on a track: 0 if there is none, and nothing until the leaderboard
+  // has answered.
+  function ghostTime(track) {
+    const { mark, ghost } = known?.[track.name] ?? {};
+    return mark && (mark === track.mark ? ghost : 0);
+  }
+
   return {
     best: (track) => bests.get(track),
-    // The time of the ghost on a track: 0 if there is none, and nothing until the leaderboard
-    // has answered.
-    ghostTime(track) {
-      const { mark, ghost, rows } = known?.[track.name] ?? {};
-      return mark && (ghost && mark === track.mark ? rows[0].timeMs : 0);
-    },
+    ghostTime,
     ghostRun: (track) => ask('ghost', { track: track.name }),       // { timeMs, recording }
     refresh: syncSoon,
     show(wanted, wantedSize) {
@@ -168,12 +174,18 @@ export function openBoards(leaderboard, tracks, onBest) {
     // the run was too long to count.
     finish(track, timeMs, splits, inputs) {
       const best = bests.get(track), gap = best ? formatGap(timeMs - best.timeMs) : '';
+      const run = inputs && { timeMs, inputs: btoa(String.fromCharCode(...inputs)) };
       show('lap', formatTime(timeMs));
-      if (!inputs) show('verdict', 'Runs over 5 minutes do not count', 'bad');
-      else if (best && timeMs >= best.timeMs) show('verdict', `${gap} to your best ${formatTime(best.timeMs)}`);
-      else {
+      if (!run) show('verdict', 'Runs over 5 minutes do not count', 'bad');
+      else if (best && timeMs >= best.timeMs) {
+        show('verdict', `${gap} to your best ${formatTime(best.timeMs)}`);
+        // Your best may be older than ghosts, and then the leaderboard has no run of it.
+        const quickest = Math.min(ghostTime(track) || Infinity, spare.get(track)?.timeMs ?? Infinity, best.inputs ? best.timeMs : Infinity);
+        if (timeMs < quickest) spare.set(track, run);
+      } else {
         show('verdict', best ? `New best! ${gap}` : 'Your first time on this track', 'good');
-        keep(track, { mark: track.mark, timeMs, splits, inputs: btoa(String.fromCharCode(...inputs)) });
+        spare.delete(track);
+        keep(track, { mark: track.mark, splits, ...run });
       }
       syncSoon();
     },

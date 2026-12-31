@@ -1,5 +1,5 @@
 // The leaderboard as it runs on Cloudflare, with a clock that the tests can set and a way
-// to empty the table.
+// to empty a table.
 import leaderboard, { Leaderboard as Real } from '../server/worker.mjs';
 
 const realNow = Date.now.bind(Date);
@@ -8,7 +8,8 @@ Date.now = () => realNow() + ahead;
 
 export class Leaderboard extends Real {
   fetch(request) {
-    if (request.headers.has('x-empty')) this.ctx.storage.sql.exec('DELETE FROM scores');
+    const table = request.headers.get('x-empty');
+    if (table) this.ctx.storage.sql.exec(`DELETE FROM ${table}`);
     return super.fetch(request);
   }
 }
