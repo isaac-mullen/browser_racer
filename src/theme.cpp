@@ -2,7 +2,8 @@
 
 #include "mesh.h"
 
-// The date picks one of these each day, in this order.
+// web/menu.js says which of these a track wears at first. The T key goes through them in
+// this order.
 const std::vector<Theme> THEMES = {
     {
         .name = "Neon",

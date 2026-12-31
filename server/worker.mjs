@@ -1,20 +1,20 @@
 // The leaderboard on Cloudflare. A front door lets in the pages that wrangler.jsonc
 // lists. Behind it, one Durable Object with its own SQLite database ranks every run,
-// so that all visitors see the same board.
+// so that all visitors see the same boards.
 import { DurableObject } from 'cloudflare:workers';
 import createSim from '../build/sim.mjs';
 import physics from '../build/sim.wasm';
 import tracks from '../build/tracks.json';
-import { createRace } from './race.mjs';
+import { createLeaderboard } from './leaderboard.mjs';
 import { openScores } from './scores.mjs';
 
-export class Race extends DurableObject {
+export class Leaderboard extends DurableObject {
   constructor(state, env) {
     super(state, env);
     state.blockConcurrencyWhile(async () => {
       const sim = await createSim({ instantiateWasm(imports, done) { WebAssembly.instantiate(physics, imports).then(done); } });
       const scores = openScores((text, ...values) => state.storage.sql.exec(text, ...values).toArray());
-      this.answer = createRace({ sim, tracks, scores });
+      this.answer = createLeaderboard({ sim, tracks, scores });
     });
   }
   // Cloudflare itself fills in this header, so a visitor cannot make one up.
@@ -28,12 +28,12 @@ function matches(origin, page) {
 }
 
 export default {
-  async fetch(request, { PAGES, RACE }) {
+  async fetch(request, { PAGES, LEADERBOARD }) {
     const origin = request.headers.get('origin') ?? '';
     if (!PAGES.some((page) => matches(origin, page))) return new Response('This leaderboard belongs to a game.', { status: 403 });
     let answer;
     try {
-      answer = await RACE.getByName('race').fetch(request);
+      answer = await LEADERBOARD.getByName('leaderboard').fetch(request);
     } catch (error) {
       console.error(error);
       answer = Response.json({ error: 'The leaderboard is down. Your time will be sent later.' }, { status: 503 });

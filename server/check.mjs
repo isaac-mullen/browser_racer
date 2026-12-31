@@ -1,10 +1,9 @@
 // Asks a leaderboard on the web whether it is up and runs this very version of the game,
-// and gives a new one time to appear. It leaves nothing on the board.
+// and gives a new one time to appear. It leaves nothing on the boards.
 //
-// Usage: node server/check.mjs https://daily-race.name.workers.dev
+// Usage: node server/check.mjs https://browser-racer.name.workers.dev
 import { readFileSync } from 'node:fs';
 import { setTimeout as pause } from 'node:timers/promises';
-import { raceAt } from '../web/today.js';
 import { readTracks, ROOT } from './files.mjs';
 
 const server = process.argv[2], tracks = readTracks();
@@ -13,19 +12,20 @@ const { homepage } = JSON.parse(readFileSync(new URL('package.json', ROOT), 'utf
 async function ask(what, question) {
   const response = await fetch(`${server}/api/${what}`, {
     method: 'POST', body: JSON.stringify(question), signal: AbortSignal.timeout(10_000),
-    headers: { origin: new URL(homepage).origin, 'user-agent': 'daily-race-check' },
+    headers: { origin: new URL(homepage).origin, 'user-agent': 'browser-racer-check' },
   });
   return { status: response.status, ...await response.json() };
 }
 
 async function problem() {
-  const board = await ask('board', {});
-  if (board.status !== 200) return `it answers ${board.status}: ${board.error}`;
-  if (board.race !== raceAt(board.now, tracks).race) return `it still runs another version: ${board.race}`;
+  const { status, error, boards } = await ask('boards', {});
+  if (status !== 200) return `it answers ${status}: ${error}`;
+  const other = tracks.find(({ name, mark }) => boards[name]?.mark !== mark);
+  if (other) return `it still runs another version of ${other.name}`;
   // A run without a single key can only be refused, but only once it has been driven.
-  const run = await ask('run', { race: board.race, player: '0'.repeat(32), inputs: '' });
+  const [{ name, mark }] = tracks, run = await ask('run', { track: name, mark, player: '0'.repeat(32), inputs: '' });
   if (run.status !== 422) return `it does not check runs as it should: ${run.status} ${run.error}`;
-  console.log(`The leaderboard is up: ${board.race}, ${board.total} so far`);
+  console.log(`The leaderboard is up. Times so far: ${tracks.map((track) => `${track.name} ${boards[track.name].total}`).join(', ')}`);
 }
 
 // The first time, the address is so new that this computer may have heard there is no such

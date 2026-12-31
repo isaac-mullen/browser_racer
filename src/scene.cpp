@@ -714,23 +714,23 @@ static void drawMap() {
 
 // ----------------------------------------------------------------------- whole
 
-// Gets the ground and the pictures of what stands on it, with snow on them or without.
+// Gets the ground and the pictures of what stands on it, with snow on them or without. Both
+// kinds stay loaded once they have been needed, so that going from track to track is quick.
 static void dress(bool snow) {
-    static int worn = -1;
-    if (worn == (int)snow) return;
-    if (worn >= 0) {
-        UnloadTexture(sprites);
-        for (const Material& material : groundMaterials) UnloadShader(material.shader);
+    struct Season { Texture2D sprites; Material ground[GROUNDS]; };
+    static Season seasons[2];
+    Season& season = seasons[snow];
+    if (!season.sprites.id) {
+        season.sprites = LoadTexture(snow ? "art/winter.png" : "art/sprites.png");
+        const char* const PAINTS[GROUNDS] = {STONE_FRAGMENT, TARMAC_FRAGMENT, DIRT_FRAGMENT, TOWN_FRAGMENT, WILD_FRAGMENT, RIVER_FRAGMENT, SEA_FRAGMENT};
+        for (int i = 0; i < GROUNDS; i++) {
+            Material& material = season.ground[i] = LoadMaterialDefault();
+            material.shader = LoadShaderFromMemory(GROUND_VERTEX, (std::string(snow ? GROUND_SNOW : GROUND_BARE) + PAINTS[i]).c_str());
+            material.maps[0].texture = paving, material.maps[1].texture = asphalt;
+        }
     }
-    worn = snow;
-    sprites = LoadTexture(snow ? "art/winter.png" : "art/sprites.png");
-    const char* const PAINTS[GROUNDS] = {STONE_FRAGMENT, TARMAC_FRAGMENT, DIRT_FRAGMENT, TOWN_FRAGMENT, WILD_FRAGMENT, RIVER_FRAGMENT, SEA_FRAGMENT};
-    for (int i = 0; i < GROUNDS; i++) {
-        Material& material = groundMaterials[i];
-        if (!material.maps) material = LoadMaterialDefault();
-        material.shader = LoadShaderFromMemory(GROUND_VERTEX, (std::string(snow ? GROUND_SNOW : GROUND_BARE) + PAINTS[i]).c_str());
-        material.maps[0].texture = paving, material.maps[1].texture = asphalt;
-    }
+    sprites = season.sprites;
+    std::copy_n(season.ground, GROUNDS, groundMaterials);
     sceneRecolour();
 }
 
@@ -814,7 +814,7 @@ void sceneDraw(double seconds) {
     drawGlows();
     if (game.track.snow) drawSnow();
     drawStreaks(seconds);
-    drawMap();
+    if (game.showMap) drawMap();
     EndTextureMode();
 
     BeginDrawing();

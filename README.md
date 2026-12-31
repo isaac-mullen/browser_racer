@@ -1,10 +1,11 @@
-# Daily Race
+# Browser Racer
 
-A small daily time trial for the browser. Everyone races the same track, the best time
-counts, and at 00:00 UTC the leaderboard empties and a new race begins.
+A small time trial for the browser. Pick a track, race against the clock, and your best
+time goes on that track's leaderboard, where it stays.
 
 The arrow keys or WASD drive, Space drifts, the left Shift key is nitrous and R starts
-over. Letting go of the gas is enough to slow down; ↓ or S brakes harder and reverses.
+over. Backspace leads back to the menu, where ← and → choose a track and Space begins the
+countdown. Letting go of the gas is enough to slow down; ↓ or S brakes harder and reverses.
 
 ## Run it on your computer
 
@@ -20,13 +21,12 @@ This needs Node 24 or newer (`nvm use` picks one), git, curl and python3.
 After changing `web/`, reload the page. After changing a track, the physics or the
 server, or adding a file, restart the server.
 
-Two things only work on your own computer. Times made with them never count:
+`?track=shoreline` in the address opens the menu with that track chosen, and `?theme=ember`
+shows every track in a certain look.
 
-- `?dev=1` shows a track menu and live sliders for the handling. To keep new values,
-  copy them into `Tuning` in `src/sim.h` and rebuild.
-- `?track=fast` loads a certain track.
-
-`?theme=ember` shows a certain look, and works everywhere.
+`?dev=1` only works on your own computer. It adds the tracks for practice from
+`test/tracks/` to the menu and shows live sliders for the handling. Times made that way do
+not count. To keep new values, copy them into `Tuning` in `src/sim.h` and rebuild.
 
 ## Put it online
 
@@ -62,14 +62,14 @@ and run `./publish.sh` again.
 
 ### itch.io
 
-`./publish.sh` also leaves `dist/daily-race-itch.zip` behind. It is the same game and
+`./publish.sh` also leaves `dist/browser-racer-itch.zip` behind. It is the same game and
 shares the leaderboard with the one on GitHub, but itch.io adds a script of its own, which
 this build allows. On itch.io, create a new project with these settings:
 
 | Setting | Choice |
 |---|---|
 | Kind of project | HTML |
-| Uploads | `dist/daily-race-itch.zip`, with *This file will be played in the browser* ticked |
+| Uploads | `dist/browser-racer-itch.zip`, with *This file will be played in the browser* ticked |
 | Embed options | *Click to launch in fullscreen*: it fills the window, while a frame in the page gets cut off on a small laptop |
 | Mobile friendly | off, as the game needs a keyboard |
 | Cover image | `promo/cover.png` |
@@ -77,19 +77,39 @@ this build allows. On itch.io, create a new project with these settings:
 After a change to a track, the physics or the leaderboard, upload the new file as well.
 Until then the version on itch.io can be played, but says that there is a new one.
 
-### Look after the leaderboard
+### Look after the leaderboards
 
-Names are free text, so have a look at the board now and then. To remove one, open
-*Durable Objects* in the Cloudflare dashboard, select the one of *daily-race*, then *Data
-Studio*, and enter the name `race`. Delete the row from the table `scores`. The game
-follows within a minute, and at 00:00 UTC everything goes anyway.
+Times stay for good, so nothing tidies up the leaderboards but you. All of them are in one
+table, `scores`, with one row for each player and track:
+
+| Column | What it holds |
+|---|---|
+| `track` | the name of the track's file, such as `skyline` |
+| `player` | a random id that only this player's browser knows |
+| `name` | what the player calls themselves |
+| `time_ms` | the best time, in milliseconds |
+| `set_at` | when it was set, which decides ties |
+
+To see it, open *Durable Objects* in the Cloudflare dashboard, select the one of
+*browser-racer*, then *Data Studio*, and enter the name `leaderboard`. The game follows
+within a minute of any change you make there.
+
+- **Remove someone.** Names are free text, so have a look now and then:
+  `DELETE FROM scores WHERE name = 'whoever'`
+- **Start one board over**, for example after changing its track so much that the old times
+  are no longer fair: `DELETE FROM scores WHERE track = 'skyline'`
+
+On your own computer, the same table is in the file `data/scores.db`.
+
+The table belongs to the names in `wrangler.jsonc`. If `browser-racer` or `Leaderboard`
+changes there, the next `./publish.sh` starts with an empty one.
 
 Another address for the page, such as a domain of your own, has to be added to `PAGES` in
 `wrangler.jsonc` and as `homepage` in `package.json`.
 
-`node server/check.mjs https://daily-race.NAME.workers.dev` tells whether the leaderboard
-is up and runs the same version as your files. To take it off the web, run
-`npx wrangler delete`. In the repository's settings on GitHub, *Pages* does the same for
+`node server/check.mjs https://browser-racer.NAME.workers.dev` tells whether the leaderboard
+is up and runs the same version as your files. To take it off the web, with all times on it,
+run `npx wrangler delete`. In the repository's settings on GitHub, *Pages* does the same for
 the page.
 
 ## How it is protected
@@ -100,26 +120,36 @@ the page.
 - **Nothing a player types can run.** Names are only ever shown as text, and the page
   refuses every script that is not its own, or itch.io's in the build for there.
 - **The leaderboard only answers the game's own pages**, checks everything it is sent,
-  takes no more than 52 kB at a time and 100 requests a minute from one address.
+  takes no more than 52 kB at a time, and 100 requests or 20 runs a minute from one address.
 - **There are no secrets in here**, and nothing to log in to in the game.
-- **It keeps very little:** a nickname, a random id and the best time, until the end of the
-  day. Addresses are only counted in memory, for a minute. The game sets no cookies.
+- **It keeps very little:** a nickname, a random id and the best time on each track.
+  Addresses are only counted in memory, for a minute. The game sets no cookies.
 
 What it cannot do:
 
 - It cannot tell a person from a program that presses the keys perfectly.
-- Names are not reserved, so two players can use the same one.
+- Names are not reserved, so two players can use the same one. There is nothing to log in
+  to either, so someone with patience can fill a board with made-up players. You can delete
+  them as described above.
 - On itch.io all games share one storage in the browser, so another game there could read
   a player's random id and race under that name.
-- The free plan answers 100,000 requests a day, and a lap takes one or two. If someone
-  uses them up on purpose, the leaderboard is away until 00:00 UTC. It never costs money
-  and the game goes on without it.
+- The free plan answers 100,000 requests and reads 5 million rows a day, and a lap takes one
+  or two requests. If that is ever used up, the leaderboard cannot be reached for the rest
+  of that day. No time is lost, it never costs money, and the game goes on without it.
 
 ## Tracks
 
-Each file in `tracks/` is one track, and the date goes through them in alphabetical
-order: with three, each comes up every third day. The files in `test/tracks/` are only for
-practice on your own computer.
+Each file in `tracks/` is one track. All of them are in the menu, which gets a card for
+every file by itself. The files in `test/tracks/` are only for practice on your own computer.
+
+To add one:
+
+1. Put its file into `tracks/`, as described below. The file's name is the track's name, in
+   the game as well as on the leaderboard, so it should not change later.
+2. Give it a line in `STYLES` at the top of `web/menu.js`: its place in the menu, its song
+   and its look. Without one it comes last, looks like Skyline and plays the arcade beat.
+3. Put a picture of 240 × 120 pixels for its card into `web/pictures/`.
+4. Run `npm test`. It says which number to add to `LAPS` in `test/sim.test.mjs`.
 
 ```
 # Lines like this are comments.
@@ -188,14 +218,13 @@ or more than two, if a branch saves nothing or more than three seconds, if two p
 road touch without a bridge or a tunnel and 8.5 metres of height between them, or if
 driving straight across country would be quicker than the road.
 
-Every track plays the arcade beat from `web/music.js`, unless the list in
-`web/music-worker.js` gives it a song of its own: `web/music-coast.js` for Shoreline and
-`web/music-frost.js` for Frostline. The notes, drums and the loudness of each part are at the
-top of each file. Changed music does not touch the board.
+Which track plays which song is in `STYLES` in `web/menu.js`. The songs are `web/music.js`,
+the arcade beat, `web/music-coast.js` and `web/music-frost.js`, and `web/music-worker.js`
+lists them. The notes, drums and the loudness of each part are at the top of each file.
 
-A new or changed track, and changed physics, start an empty board. So does a new file in
-`tracks/` if it changes which track is up today. The best moment to publish one is right
-after 00:00 UTC.
+A changed track or changed physics keep the times on the leaderboards. As those may not be
+fair any more, `npm test` fails when a lap takes longer or shorter than before, and says what
+to do about it. Players who still have an old page open are asked to reload it.
 
 ## How it fits together
 
@@ -203,17 +232,17 @@ after 00:00 UTC.
 |---|---|
 | Physics and track rules, no drawing | `src/sim.cpp` |
 | Drawing, camera, themes | the rest of `src/`, with pictures in `art/` |
-| Page, keys, results panel | `web/main.js`, `web/board.js` |
+| Page, keys and the race itself | `web/main.js` |
+| Menu, and which track has which song and look | `web/menu.js` |
+| Leaderboards on the page, best runs, the player's name | `web/board.js` |
 | Car sounds, all generated | `web/audio.js` |
-| Songs, all generated | `web/music.js`, `web/music-coast.js`, both made with `web/synth.js` |
-| Which track plays which song | `web/music-worker.js` |
-| Which race is on | `web/today.js` |
-| Leaderboard rules and storage | `server/race.mjs`, `server/scores.mjs` |
+| Songs, all generated | `web/music.js`, `web/music-coast.js`, `web/music-frost.js`, all made with `web/synth.js` |
+| Leaderboard rules and storage | `server/leaderboard.mjs`, `server/scores.mjs` |
 | The leaderboard on Cloudflare | `server/worker.mjs`, `wrangler.jsonc` |
 | The game and leaderboard on your computer | `server/server.mjs` |
 | The two builds for the web | `pack.mjs` |
 
-The leaderboard is one SQLite table with one row per player and race. On your computer it
+All leaderboards are one SQLite table with one row per player and track. On your computer it
 is the file `data/scores.db`. On Cloudflare it belongs to a Durable Object, a tiny server
 with a disk of its own, which keeps it through restarts and updates. `npm test` runs the
 same checks on both, the second in Cloudflare's own engine once `npm ci` has fetched it.

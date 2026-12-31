@@ -1,9 +1,8 @@
 // The leaderboard's rules, the same on your own computer and on Cloudflare: what may
-// be asked, and what a run is worth.
-import { raceAt } from '../web/today.js';
-
+// be asked, and what a run is worth. There is a board for every track.
 const MAX_BODY = 52_000;            // bytes: the longest allowed run takes 48,200
 const REQUESTS_PER_MINUTE = 100;    // from one address, which may be a whole school
+const RUN = 5;                      // how many of those a run counts as, which slows down anyone who floods a board with made-up players
 
 // A request that cannot be granted, with the reason to send back.
 class Refusal extends Error {
@@ -31,9 +30,9 @@ const cleanName = (name) => [...String(name).slice(0, 100).normalize('NFKC')
 
 // Returns a function that answers one web request from a certain address.
 //   sim      the compiled physics
-//   tracks   the ones that take turns: { name, text, mark }
+//   tracks   all of them: { name, text, mark }, see files.mjs
 //   scores   the storage, see scores.mjs
-export function createRace({ sim, tracks, scores, now = Date.now }) {
+export function createLeaderboard({ sim, tracks, scores, now = Date.now }) {
   const loadTrack = sim.cwrap('sim_load', 'string', ['string']);
   let loaded;
 
@@ -52,18 +51,22 @@ export function createRace({ sim, tracks, scores, now = Date.now }) {
   // them, which starts with the same four groups.
   const recent = new Map();
   let minute;
-  function count(address) {
+  function count(address, weight) {
     const present = Math.floor(now() / 60_000), block = address.split('::')[0].split(':').slice(0, 4).join(':');
     if (minute !== present) recent.clear();
     minute = present;
-    recent.set(block, (recent.get(block) ?? 0) + 1);
+    recent.set(block, (recent.get(block) ?? 0) + weight);
     if (recent.get(block) > REQUESTS_PER_MINUTE) throw new Refusal(429, 'Too much at once. Try again in a minute.');
   }
 
   const calls = {
-    board(race, { player }) { return scores.board(race, player, now()); },
-    run(race, { player, name, inputs, race: driven }, track) {
-      if (driven !== race) throw new Refusal(409, 'A new race has started.');
+    boards({ player, name }) {
+      if (typeof name === 'string') scores.rename(player, cleanName(name), now());
+    },
+    run({ player, name, track: wanted, mark, inputs }) {
+      // A run only proves something on the very track and with the very physics it was driven with.
+      const track = tracks.find((one) => one.name === wanted && one.mark === mark);
+      if (!track) throw new Refusal(409, 'There is a new version. Please reload the page.');
       if (typeof player !== 'string' || !/^[0-9a-f]{32}$/.test(player)) throw new Refusal(400, 'The player id is missing.');
       let pressed;
       try {
@@ -73,27 +76,28 @@ export function createRace({ sim, tracks, scores, now = Date.now }) {
       }
       const timeMs = drive(track, pressed);
       if (timeMs < 0) throw new Refusal(422, 'That run does not end at the finish.');
-      scores.save(race, player, cleanName(typeof name === 'string' ? name : ''), timeMs, now());
-      return { timeMs, ...scores.board(race, player, now()) };
+      scores.save(track.name, player, cleanName(typeof name === 'string' ? name : ''), timeMs, now());
+      return { timeMs };
     },
   };
 
   return async function answer(request, address) {
     let status = 200, body;
     try {
-      const call = calls[/^\/api\/(board|run)$/.exec(new URL(request.url).pathname)?.[1]];
-      if (!call) throw new Refusal(404, 'There is nothing here.');
+      const what = /^\/api\/(boards|run)$/.exec(new URL(request.url).pathname)?.[1];
+      if (!what) throw new Refusal(404, 'There is nothing here.');
       if (request.method !== 'POST') throw new Refusal(405, 'This has to be a POST.');
-      count(address);
-      const asked = await readJson(request), { race, track } = raceAt(now(), tracks);
-      body = call(race, asked, track);
+      count(address, what === 'run' ? RUN : 1);
+      const asked = await readJson(request);
+      body = calls[what](asked) ?? {};
+      // All boards at once, so that the menu can show any of them straight away. The page
+      // sees from the marks whether it still has the same version.
+      body.boards = Object.fromEntries(tracks.map(({ name, mark }) => [name, { mark, ...scores.board(name, asked.player, now()) }]));
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
       status = error.status;
       body = { error: error.message };
     }
-    // The page works out from this whether a new day has begun or the game has changed.
-    const time = now();
-    return Response.json({ now: time, race: raceAt(time, tracks).race, ...body }, { status, headers: { 'cache-control': 'no-store' } });
+    return Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
   };
 }

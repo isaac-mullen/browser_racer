@@ -5,18 +5,24 @@
   <!-- Nothing but the game's own files may run, whatever a player manages to put in a name. pack.mjs adds the leaderboard's address. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Daily Race</title>
-  <meta name="description" content="A neon city, one race a day, and everyone on the same track. How fast are you?">
+  <title>Browser Racer</title>
+  <meta name="description" content="Pick a track, race through the night and put your time on the leaderboard. How fast are you?">
   <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <canvas id="canvas" tabindex="-1"></canvas>
+  <div id="veil"></div>
 
-  <div id="hud" hidden>
+  <div id="hud" class="menu" hidden>
     <div id="clock"><output id="time">0.000</output><output id="split"></output></div>
     <div id="best"></div>
     <div id="count"></div>
+    <div id="menu">
+      <h1>Choose a track <kbd>←</kbd><kbd>→</kbd></h1>
+      <div id="extras"><kbd>M</kbd>Sound<kbd>T</kbd>Theme</div>
+      <div id="cards"></div>
+    </div>
     <div id="message"></div>
     <div id="keys">
       <h2>How to drive</h2>
@@ -27,17 +33,17 @@
         <dt><kbd>L Shift</kbd></dt><dd>Nitrous</dd>
       </dl>
       <p>When the count shows 2, hit <kbd>↑</kbd> for a boost start</p>
-      <div id="extras"><kbd>R</kbd>Restart <kbd>M</kbd>Sound <kbd>T</kbd>Theme</div>
+      <div id="ways-out"><kbd>R</kbd>Restart <kbd>Backspace</kbd>Menu</div>
     </div>
     <div id="board" hidden>
       <output id="lap"></output>
       <div id="verdict"></div>
-      <h2>Leaderboard<span id="race"></span></h2>
+      <h2>Leaderboard<span id="track"></span></h2>
       <div id="list"><table><tbody id="rows"></tbody></table></div>
       <div id="standing"></div>
-      <div id="retry"><kbd>R</kbd><span id="again"></span></div>
+      <div id="again"><kbd>R</kbd>Race again</div>
       <label><kbd>N</kbd>Name<input id="name" maxlength="16" autocomplete="off" spellcheck="false"></label>
-      <div id="next"></div>
+      <div id="leave"><kbd>Backspace</kbd>Other tracks</div>
       <div id="scroll"><kbd>↑</kbd><kbd>↓</kbd>Scroll</div>
     </div>
     <div id="speed"><output id="kmh">0</output><span>km/h</span></div>

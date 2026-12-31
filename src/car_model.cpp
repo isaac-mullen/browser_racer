@@ -147,7 +147,7 @@ void CarModel::build() {
     onSides(m, hull, {{-0.22f, 0.60f}, {-0.04f, 0.59f}, {-0.04f, 0.63f}, {-0.22f, 0.64f}}, PAINT[5]);
     onSides(m, hull, {{-0.92f, 0.42f}, {-0.40f, 0.48f}, {-0.48f, 0.66f}, {-0.98f, 0.76f}}, SHADE);
 
-    // The tail, which is what the player looks at all day.
+    // The tail, which is what the player sees the whole time.
     onTail(m, -0.90f, 0.90f, 0.58f, 0.78f, SHADE);
     m.face({{-2.21f, 0.50f, -0.72f}, {-2.21f, 0.50f, 0.72f}, {-2.08f, 0.22f, 0.66f}, {-2.08f, 0.22f, -0.66f}}, SHADE);
     for (const float z : {-0.58f, -0.38f, 0.33f, 0.53f})

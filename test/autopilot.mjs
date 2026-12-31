@@ -1,5 +1,5 @@
 // Drives the simulation with the same on/off keys a player has. The tests use it
-// to prove a track can be finished, and the track generator can do the same.
+// to prove that a track can be finished.
 import { openSim } from '../server/files.mjs';
 
 export const LEFT = 1, RIGHT = 2, THROTTLE = 4, BRAKE = 8, DRIFT = 16, NITRO = 32;

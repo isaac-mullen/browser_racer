@@ -1,9 +1,7 @@
-// Today's race: your best run, the leaderboard, your name and the countdown to
-// the next race.
+// The leaderboards, one for each track: everyone's times, your best runs and your name.
 import { $, formatGap, formatTime, setHidden, show, storage } from './page.js';
-import { raceAt } from './today.js';
 
-const FEW = 5;      // places on the start screen
+const FEW = 5;      // places in the menu
 
 // Reads what is kept from an earlier visit. On itch.io every game shares one storage, so
 // anything might be in there.
@@ -14,72 +12,81 @@ function readPlayer() {
   const bytes = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0'));
   return { id: bytes.join(''), name: `Racer ${Math.floor(Math.random() * 10000)}` };
 }
-function readBest(race) {
-  const best = storage.get('best'), { timeMs, splits, inputs } = best;
-  return best.race === race && Number.isInteger(timeMs) && Array.isArray(splits) && typeof inputs === 'string' ? best : null;
+
+// Your best run on a track. The mark stands for the track and the physics together: a run
+// from another version could not be checked any more, and its checkpoints may have moved.
+function readBest({ name, mark }) {
+  const best = storage.get('best ' + name), { timeMs, splits = [], inputs = '' } = best;
+  return best.mark === mark && Number.isInteger(timeMs) && Array.isArray(splits) && typeof inputs === 'string' ? best : null;
 }
 
-// `leaderboard` is the server's address, if there is one, and `tracks` are the ones
-// that take turns. Both come from race.json.
-export async function openBoard({ leaderboard, tracks }) {
+// `leaderboard` is the server's address, if there is one, and `tracks` are { name, mark }.
+// `onBest` hears of every change to your best time on a track.
+export function openBoards(leaderboard, tracks, onBest) {
   const player = readPlayer();
   storage.set('player', player);
+
+  // { mark, timeMs, splits, inputs } or null for each track. The splits are missing if only
+  // the leaderboard still knew the time, and the inputs are there until it has the run.
+  const bests = new Map(tracks.map((track) => [track, readBest(track)]));
+  let known;                  // what the leaderboard said last, by the tracks' names, see server/scores.mjs
+  let trouble = '';           // or why it did not
+  let track, size = '';       // what is on show: 'small' in the menu, 'full' after a race, or nothing
+
+  function keep(track, best) {
+    bests.set(track, best);
+    storage.set('best ' + track.name, best);
+    onBest(track, best?.timeMs);
+  }
 
   // This goes as plain text. For anything else, a browser first asks another website for
   // permission, which would double the number of requests.
   async function ask(what, question, options) {
-    const response = await fetch(leaderboard + what, { method: 'POST', body: JSON.stringify(question), ...options });
+    const { id, name } = storage.get('player');
+    if (id === player.id && typeof name === 'string') player.name = name;       // it may have changed in another tab
+    const response = await fetch(leaderboard + what, { method: 'POST', body: JSON.stringify({ player: player.id, name: player.name, ...question }), ...options });
     return { status: response.status, ...await response.json() };
   }
 
-  // The leaderboard knows the time for certain, but the race does not wait long for it.
-  const first = leaderboard && await ask('board', { player: player.id }, { signal: AbortSignal.timeout(3000) }).catch(() => null);
-  const answered = Number.isInteger(first?.now);
-  const { day, track, race, msLeft } = raceAt(answered ? first.now : Date.now(), tracks);
-  // This computer's own clock may be wrong, but it does count correctly.
-  const endsAt = Date.now() + msLeft;
-
-  let best = readBest(race);      // { race, timeMs, splits, inputs, sent }
-  let over = false;
-  let known = { total: 0, you: 0, rows: [] };     // what the leaderboard said last, see server/scores.mjs
-  let size = '';                  // of the board: 'small' on the start screen, 'full' after a race, or hidden
-
-  // Sends the best run if the server does not have it yet, and otherwise asks how
-  // the board looks now. A run that could not be sent simply goes along next time.
+  // Sends every best run that the leaderboard does not have yet, one after the other, and
+  // otherwise asks how the boards look now. What could not be sent simply goes next time.
   async function sync() {
-    if (!leaderboard) return show('standing', 'Your best time stays on this computer');
-    const run = best?.sent === false ? best : null;
+    const unsent = tracks.filter((track) => bests.get(track)?.inputs);
+    trouble = '';
     try {
-      take(run
-        ? await ask('run', { race, player: player.id, name: player.name, inputs: run.inputs }, { keepalive: true })    // arrives even if the page is closed right now
-        : await ask('board', { player: player.id }), run);
+      if (!unsent.length) take(await ask('boards'));
+      for (const track of unsent) {
+        const run = bests.get(track), { name, mark } = track;
+        const answer = await ask('run', { track: name, mark, inputs: run.inputs }, { keepalive: true });    // arrives even if the page is closed right now
+        if (bests.get(track) === run) {         // and not a better one by now
+          if (answer.status === 200) keep(track, { mark, timeMs: run.timeMs, splits: run.splits });
+          if (answer.status === 400 || answer.status === 422) keep(track, null);        // it proves nothing, and never will
+        }
+        take(answer);
+      }
     } catch {
-      show('standing', run ? 'No connection. Your time will be sent later.' : 'No connection.', 'bad');
+      trouble = unsent.length ? 'No connection. Your time will be sent later.' : 'No connection.';
     }
+    draw();
   }
   // One at a time, so that answers cannot overtake each other.
   let queue = Promise.resolve();
-  const syncSoon = () => { queue = queue.then(sync); };
+  const syncSoon = () => { if (leaderboard) queue = queue.then(sync); };
 
-  function take(answer, run) {
-    if (answer.race !== race) {
-      // Either a new day has begun, or the leaderboard already has a newer version of the game.
-      over = raceAt(answer.now, tracks).race !== race;
-      return show('standing', over ? 'This race is over' : 'There is a new version. Please reload the page.', 'bad');
+  function take({ status, error, boards }) {
+    if (status !== 200) return void (trouble = error);
+    known = boards;
+    for (const track of tracks) {
+      const { rows = [], you } = boards[track.name] ?? {}, best = bests.get(track);
+      // What the leaderboard has is what counts, so a time that was deleted there is gone here too.
+      const timeMs = rows.find(({ rank }) => rank === you)?.timeMs;
+      if (!best?.inputs && best?.timeMs !== timeMs) keep(track, timeMs ? { mark: track.mark, timeMs } : null);
     }
-    if (run && [200, 422].includes(answer.status)) {
-      run.sent = true;
-      storage.set('best', best);
-    }
-    if (answer.status !== 200) return show('standing', answer.error, 'bad');
-    const { total, you } = known = answer;
-    draw();
-    show('standing', !total ? 'No times yet. Be first!'
-      : you ? `You are ${you} of ${total}` : `${total} ${total === 1 ? 'racer' : 'racers'} so far`);
   }
 
   function draw() {
-    const { total, you, rows } = known, full = size === 'full', drawn = [];
+    if (!size) return;
+    const { mark, total = 0, you = 0, rows = [] } = known?.[track.name] ?? {}, full = size === 'full', drawn = [];
     const mine = rows.find(({ rank }) => rank === you)?.timeMs;
     const line = (...texts) => {
       const row = document.createElement('tr');
@@ -89,7 +96,12 @@ export async function openBoard({ leaderboard, tracks }) {
     };
     // The places that are left out, if there are any before this one.
     let last = 0;
-    const skipTo = (rank) => { if (rank > last + 1) line('', `··· ${rank - last - 1} more ···`, '', '').className = 'more'; };
+    const skipTo = (rank) => {
+      if (rank === last + 1) return;
+      const row = line(`··· ${rank - last - 1} more ···`);
+      row.className = 'more';
+      row.cells[0].colSpan = 4;
+    };
     for (const { rank, name, timeMs } of rows) {
       if (!full && rank > FEW && rank !== you) continue;
       skipTo(rank);
@@ -100,6 +112,13 @@ export async function openBoard({ leaderboard, tracks }) {
     }
     if (full) skipTo(total + 1);
     $('rows').replaceChildren(...drawn);
+    show('track', track.name);
+    const wrong = trouble || (known && mark !== track.mark ? 'There is a new version. Please reload the page.' : '');
+    show('standing', !leaderboard ? 'Your best time stays on this computer'
+      : wrong || (bests.get(track)?.inputs ? 'Sending your time...'
+        : !known ? '' : !total ? 'No times yet. Be first!'
+          : you ? `You are ${you} of ${total}` : `${total} ${total === 1 ? 'racer' : 'racers'} so far`), wrong ? 'bad' : '');
+    if (document.activeElement !== field) field.value = player.name;
     centre();
   }
 
@@ -115,41 +134,23 @@ export async function openBoard({ leaderboard, tracks }) {
   new ResizeObserver(centre).observe(list);
 
   const field = $('name');
-  field.value = player.name;
-  field.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === 'Escape') field.blur(); });
   field.addEventListener('change', () => {
     player.name = field.value = field.value.trim() || player.name;
     storage.set('player', player);
-    if (!best) return;
-    // The name travels with a run, so the best one goes again.
-    best.sent = false;
-    syncSoon();
+    syncSoon();         // the name goes with every question, and changes on all boards
   });
 
-  function countDown() {
-    const left = Math.ceil((endsAt - Date.now()) / 1000);
-    if (left <= 0) over = true;
-    show('again', over ? 'Join it' : 'Race again');
-    const pad = (number) => String(number).padStart(2, '0');
-    show('next', over ? 'A new race is up!'
-      : `Next race in ${Math.floor(left / 3600)}:${pad(Math.floor(left / 60) % 60)}:${pad(left % 60)}`);
-  }
-  countDown();
-  setInterval(countDown, 1000);
-
   document.addEventListener('visibilitychange', () => { if (!document.hidden) syncSoon(); });
-  show('race', track.name);
-  if (answered && best?.sent !== false) take(first);
-  else syncSoon();
+  for (const [track, best] of bests) onBest(track, best?.timeMs);
+  syncSoon();
 
   return {
-    day, track,
-    get best() { return best; },
-    // Another race has started, so runs in this one no longer count.
-    get over() { return over; },
-    show(wanted) {
-      if (size === wanted) return;
-      size = wanted;
+    best: (track) => bests.get(track),
+    refresh: syncSoon,
+    show(wanted, wantedSize) {
+      if (track === wanted && size === wantedSize) return;
+      track = wanted;
+      size = wantedSize;
       setHidden('board', !size);
       $('board').className = size;
       draw();
@@ -158,16 +159,14 @@ export async function openBoard({ leaderboard, tracks }) {
     rename() { field.focus(); field.select(); },
     // `inputs` holds what was pressed in each tick, up to and including the last, unless
     // the run was too long to count.
-    finish(timeMs, splits, inputs) {
-      const gap = best ? formatGap(timeMs - best.timeMs) : '';
+    finish(track, timeMs, splits, inputs) {
+      const best = bests.get(track), gap = best ? formatGap(timeMs - best.timeMs) : '';
       show('lap', formatTime(timeMs));
       if (!inputs) show('verdict', 'Runs over 5 minutes do not count', 'bad');
       else if (best && timeMs >= best.timeMs) show('verdict', `${gap} to your best ${formatTime(best.timeMs)}`);
       else {
-        show('verdict', best ? `New best! ${gap}` : 'Your first time today', 'good');
-        best = { race, timeMs, splits, inputs: btoa(String.fromCharCode(...inputs)), sent: false };
-        storage.set('best', best);
-        show('standing', 'Sending your time...');
+        show('verdict', best ? `New best! ${gap}` : 'Your first time on this track', 'good');
+        keep(track, { mark: track.mark, timeMs, splits, inputs: btoa(String.fromCharCode(...inputs)) });
       }
       syncSoon();
     },

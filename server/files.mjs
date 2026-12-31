@@ -14,7 +14,8 @@ export const openSim = () => createSim({ instantiateWasm(imports, done) { WebAss
 
 const sim = await openSim(), check = sim.cwrap('sim_load', 'string', ['string']);
 
-// Every track in a folder, in alphabetical order, as web/today.js wants them.
+// Every track in a folder. The mark stands for the track and the physics together, so it
+// changes with either of them.
 export const readTracks = (folder = 'tracks/') => readdirSync(new URL(folder, ROOT))
   .filter((file) => file.endsWith('.txt')).sort().map((file) => {
     const text = readFileSync(new URL(folder + file, ROOT), 'utf8'), problem = check(text);

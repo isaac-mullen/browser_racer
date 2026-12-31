@@ -13,6 +13,7 @@ struct Game {
     uint8_t input = 0;              // the latest
     const Theme* theme = nullptr;
     bool calm = false;              // the player has asked for less motion
+    bool showMap = true;            // there is no room for it behind the menu
 
     Car car;                        // as drawn, somewhere between the last two ticks
     Frame frame;                    // and how it stands in the world

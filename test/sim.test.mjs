@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { readTracks } from '../server/files.mjs';
 import { BRAKE, choices, DRIFT, drive, LEFT, newSim, NITRO, RIGHT, shortcuts, THROTTLE } from './autopilot.mjs';
 
 // The official tracks, and the ones for practice.
@@ -91,6 +92,17 @@ for (const { file, text } of tracks) {
     assert.ok(!best || best.gain < 0.1, JSON.stringify(best));
   });
 }
+
+// The leaderboards keep every time for good, so all of them have to be made with the same car
+// on the same road. This is what a lap by the autopilot takes. If you change the driving or a
+// track on purpose, put the new numbers in here and think about emptying the boards, see
+// "Look after the leaderboards" in README.md.
+const LAPS = { frostline: 96_486, shoreline: 93_596, skyline: 76_623 };
+test('a lap takes as long as when the times on the leaderboards were set', async () => {
+  const laps = {};
+  for (const { name, text } of readTracks()) laps[name] = drive(await newSim(text), { drift: true, nitro: true }).timeMs;
+  assert.deepEqual(laps, LAPS);
+});
 
 // Steps on the gas so many seconds before the start and stays on it.
 const startWith = (sim, seconds) => {

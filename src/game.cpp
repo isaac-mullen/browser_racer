@@ -35,6 +35,7 @@ EXPORT void game_init(int width, int height) {
 EXPORT int game_resize(int width, int height) { return sceneResize(width, height); }
 
 EXPORT void game_calm(int on) { game.calm = on; }
+EXPORT void game_show_map(int on) { game.showMap = on; }
 
 EXPORT void game_restart() {
     game.run.reset(game.track);

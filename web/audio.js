@@ -46,12 +46,12 @@ export function engine(context, _, out) {
     connect(voice, new StereoPannerNode(context, { pan: detune / 12 }), tone);
     return voice;
   });
-  return ({ revs, gear, throttle, boosting }, now) => {
+  return ({ racing, revs, gear, throttle, boosting }, now) => {
     const turns = gear === 1 && throttle ? Math.max(revs, 0.3) : revs;      // the clutch slips when pulling away
     const semitones = 12 * turns + 1.5 * (gear - 1) + (boosting ? 3 : 0);
     for (const voice of voices) voice.frequency.setTargetAtTime(LOWEST * 2 ** (semitones / 12), now, 0.08);
     tone.frequency.setTargetAtTime(mix(260, 520, turns) * (throttle ? 1.5 : 1), now, 0.12);
-    level.gain.setTargetAtTime(throttle ? 1 : 0.6, now, 0.12);
+    level.gain.setTargetAtTime(!racing ? 0 : throttle ? 1 : 0.6, now, 0.12);
   };
 }
 
@@ -183,26 +183,50 @@ export function lights(context, _, out) {
   };
 }
 
-// Muffled at the start line, as if from next door, until the car sets off.
-export function music(context, { music: { buffer, start } }, out) {
-  const tone = new BiquadFilterNode(context, { type: 'lowpass', frequency: 600 }), level = new GainNode(context, { gain: 0 });
-  connect(playLoop(context, buffer, start), tone, level, out);
-  level.gain.setTargetAtTime(1, context.currentTime, 0.4);
-  return ({ driving }, now) => tone.frequency.setTargetAtTime(driving ? 11000 : 600, now, driving ? 0.15 : 0.3);
+// Muffled in the menu and at the start line, as if from next door, until the car sets off.
+// When another song is up, it fades in as the last one fades out.
+export function music(context, sounds, out) {
+  const tone = new BiquadFilterNode(context, { type: 'lowpass', frequency: 600 });
+  tone.connect(out);
+  let song, source, level;
+  return ({ driving }, now) => {
+    if (song !== sounds.song) {
+      level?.gain.setTargetAtTime(0, now, 0.15);
+      source?.stop(now + 1.5);
+      song = sounds.song;
+      level = song && new GainNode(context, { gain: 0 });
+      source = song && playLoop(context, song.buffer, song.start);
+      if (song) connect(source, level, tone);
+      level?.gain.setTargetAtTime(1, now, 0.4);
+    }
+    tone.frequency.setTargetAtTime(driving ? 11000 : 600, now, driving ? 0.15 : 0.3);
+  };
 }
 
-const CAR = { engine, tyres, nitrous, turbo, lights };
+const PARTS = { music, engine, tyres, nitrous, turbo, lights };
+const KEPT = 4;     // songs in memory at most, as each takes up to 30 MB
 
 export function createSound() {
   let { mode } = storage.get('sound');
   if (![0, 1, 2].includes(mode)) mode = 0;
-  let context, master, track, asked = false;
-  const sounds = {}, channels = {}, updates = {};
+  let context, master;
+  const sounds = {}, channels = {}, updates = {};       // `sounds` holds the noise and the song that is up
+  let wanted, others = [], driving = false;
+  const songs = new Map();        // { buffer, start } by name, or null for one that is being made
 
-  // The music takes a moment to make, so that starts early and in the background.
-  function prepare() {
-    if (asked || !track || mode !== 0) return;
-    asked = true;
+  // Sound is an extra: if a browser cannot make any, the race goes on in silence.
+  const attempt = (action) => (...values) => {
+    try { action(...values); } catch (error) { console.warn('No sound:', error); mode = 2; }
+  };
+
+  // Songs take a moment to make, so that happens in the background: first the one that is
+  // up, and while nobody is driving the ones that may come next.
+  const makeSongs = attempt(() => {
+    if (mode !== 0 || !wanted) return;
+    const idle = !driving && ![...songs.values()].includes(null);
+    const name = !songs.has(wanted) ? wanted : idle && others.find((other) => !songs.has(other));
+    if (!name) return;
+    songs.set(name, null);
     const worker = new Worker(new URL('music-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = async ({ data: { rate, start, ears } }) => {
       worker.terminate();     // it needed a lot of memory
@@ -212,11 +236,12 @@ export function createSound() {
         ears.forEach((ear, side) => buffer.copyToChannel(ear.subarray(at, at + 5e5), side, at));
         await new Promise((done) => { setTimeout(done); });
       }
-      sounds.music = { buffer, start };
-      if (context) begin('music', music);
+      songs.set(name, { buffer, start });
+      sounds.song = songs.get(wanted);
+      makeSongs();
     };
-    worker.postMessage(track);
-  }
+    worker.postMessage(name);
+  });
 
   function begin(name, play) {
     channels[name] = new GainNode(context, { gain: LEVELS[name] });
@@ -238,14 +263,8 @@ export function createSound() {
     master = new DynamicsCompressorNode(context, { threshold: -8, knee: 6, ratio: 8, attack: 0.004, release: 0.2 });
     master.connect(context.destination);
     sounds.noise = makeNoise(context);
-    for (const name in CAR) begin(name, CAR[name]);
-    if (sounds.music) begin('music', music);
+    for (const name in PARTS) begin(name, PARTS[name]);
   }
-
-  // Sound is an extra: if a browser cannot make any, the race goes on in silence.
-  const attempt = (action) => (...values) => {
-    try { action(...values); } catch (error) { console.warn('No sound:', error); mode = 2; }
-  };
 
   // Browsers only allow sound once the player has pressed something, and do not
   // all agree on what counts, so this is called for every key until it works.
@@ -260,19 +279,28 @@ export function createSound() {
 
   return {
     wake,
-    // Tells which track is up, and so which song to play.
-    prepare: attempt((name) => { track = name; prepare(); }),
+    // Which song is up, and which ones may be next.
+    play(song, next) {
+      wanted = song;
+      others = [...new Set(next)].filter((other) => other !== song).slice(0, KEPT - 1);
+      for (const [name, made] of songs) if (made && name !== song && !others.includes(name)) songs.delete(name);
+      sounds.song = songs.get(song);
+      makeSongs();
+    },
     next: attempt(() => {
       mode = (mode + 1) % MODES.length;
       storage.set('sound', { mode });
       flash(MODES[mode]);
-      prepare();
+      makeSongs();
       wake();
       setLevels();
     }),
     // What the car is doing right now, every frame.
     update(car) {
       if (context?.state === 'running') for (const name in updates) updates[name](car, context.currentTime);
+      if (driving === car.driving) return;
+      driving = car.driving;
+      makeSongs();
     },
   };
 }

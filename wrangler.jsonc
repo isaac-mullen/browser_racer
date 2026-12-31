@@ -1,12 +1,15 @@
 // The leaderboard's settings on Cloudflare. ./publish.sh puts it there.
+//
+// The table with everyone's times belongs to the names "browser-racer" and "Leaderboard"
+// below. If either one changes, the leaderboard starts empty.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "daily-race",
+  "name": "browser-racer",
   "main": "server/worker.mjs",
   "compatibility_date": "2026-12-01",
   "build": { "command": "node server/files.mjs" },
-  "durable_objects": { "bindings": [{ "name": "RACE", "class_name": "Race" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Race"] }],
+  "durable_objects": { "bindings": [{ "name": "LEADERBOARD", "class_name": "Leaderboard" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Leaderboard"] }],
 
   // The pages that may use the leaderboard. Games on itch.io run on itch.zone.
   "vars": { "PAGES": ["https://isaac-mullen.github.io", "https://*.itch.zone"] },

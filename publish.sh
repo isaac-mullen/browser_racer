@@ -34,7 +34,7 @@ if ! wrangler whoami --json >/dev/null 2>&1; then
 fi
 rm -f "$WRANGLER_OUTPUT_FILE_PATH"
 wrangler deploy
-host=$(grep -oE 'daily-race\.[a-z0-9-]+\.workers\.dev' "$WRANGLER_OUTPUT_FILE_PATH" | head -1) ||
+host=$(grep -oE 'browser-racer\.[a-z0-9-]+\.workers\.dev' "$WRANGLER_OUTPUT_FILE_PATH" | head -1) ||
   stop 'Cloudflare did not say where the leaderboard is.'
 echo 'Waiting until it answers. The first time, that can take up to half an hour.'
 node server/check.mjs "https://$host"
@@ -71,7 +71,7 @@ version=$(basename dist/github-pages/*/)
 echo 'Waiting until GitHub shows it. The first time can take a few minutes.'
 for ((i = 0; i < 60; i++)); do
   if [[ $(curl -fsS "$page" 2>/dev/null) == *"$version"* ]]; then
-    printf '\nThe game is online:  %s\nFor itch.io, upload: %s\n' "$page" "$PWD/dist/daily-race-itch.zip"
+    printf '\nThe game is online:  %s\nFor itch.io, upload: %s\n' "$page" "$PWD/dist/browser-racer-itch.zip"
     exit
   fi
   sleep 5
