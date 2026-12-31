@@ -54,6 +54,7 @@ class Land {
     struct Mouth {          // of a tunnel
         Vec2 pos, into;     // into the rock
         double half;
+        int index;          // of this point in the line of the track
     };
     std::vector<Mouth> mouths;
     bool coversMouth(int i, int k) const;

@@ -2,10 +2,11 @@
 // has to wait for it.
 import * as arcade from './music.js';
 import * as coast from './music-coast.js';
+import * as frost from './music-frost.js';
 import { RATE } from './synth.js';
 
-// Which track has a song of its own. All others get the arcade beat.
-const SONGS = { shoreline: coast };
+// Which tracks have a song of their own. All others get the arcade beat.
+const SONGS = { frostline: frost, shoreline: coast };
 
 onmessage = ({ data: track }) => {
   const { renderMusic, START } = SONGS[track] ?? arcade, ears = renderMusic();

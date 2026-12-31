@@ -76,14 +76,15 @@ void Feel::update(double seconds) {
     moveCamera(seconds);
 }
 
-// The air is clear up in the mountains and thick in the deep woods. It changes slowly from
-// one to the other, and the light of a tunnel quickly.
+// The air is clear up in the mountains and above a valley, and thick in the deep woods. It
+// changes slowly from one to the other, and the light of a tunnel quickly.
 void Feel::lookAround(double seconds) {
     const int here = game.run.nearest;
     const Scenery around = game.track.scenery[here];
-    const double far = around == Scenery::MOUNTAIN ? 420 : around == Scenery::WOODS ? 210 : 260;
+    const bool deep = around == Scenery::WOODS && !game.track.bridge[here];
+    const double far = deep ? 210 : around == Scenery::MOUNTAIN || around == Scenery::WOODS ? 420 : 260;
     clear = snap ? far : far + (clear - far) * std::exp(-0.7 * seconds);
-    woods = snap ? around == Scenery::WOODS : woods + ((around == Scenery::WOODS) - woods) * (1 - std::exp(-1.1 * seconds));
+    woods = snap ? deep : woods + (deep - woods) * (1 - std::exp(-1.1 * seconds));
     under += (game.track.tunnel[here] - under) * (1 - std::exp(-9 * seconds));
 }
 

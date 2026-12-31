@@ -15,6 +15,9 @@ struct Lamplight {
     double left = 0, right = 0;
 };
 
+// How well something that shines still does so. In the abandoned city little does.
+enum Power : uint8_t { DEAD, FAILING, WORKING };
+
 // A picture standing on the ground, always facing the camera.
 struct Prop {
     const Art* art;
@@ -24,7 +27,9 @@ struct Prop {
     Vec2 facing;            // boards only: the way traffic goes past them
     Lamplight lit;
     double sky = 1;         // and how much from the sky: less of it gets down between tall trees
+    Power power = WORKING;
 };
+inline bool isFish(const Prop& prop) { return prop.art == &art::KOI[0] || prop.art == &art::KOI[1]; }     // made of light
 
 // A square tower with the same front on all four sides.
 struct Building {
@@ -34,6 +39,7 @@ struct Building {
     int row;                // 0 for those along the street, more for those behind
     double height;          // from its foot
     double foot, base;      // the ground at its door, and at its lowest corner
+    bool abandoned;
 };
 
 // A flat picture up in the air between two spots, left and right as a driver sees
@@ -42,11 +48,13 @@ struct Hanging {
     const art::Sign* sign;
     Vec2 left, right;
     double bottom, metres;
+    Power power = WORKING;
 };
 
 struct Lamp {
     Vector3 pos, head;      // the middle of its picture, and the light itself
     int side;
+    bool lit;
 };
 
 struct TrainLine {
@@ -72,7 +80,7 @@ struct World {
     std::vector<Hanging> hangings;
     std::vector<Lamp> lamps;
     std::vector<TrainLine> trains;
-    std::vector<Vector3> fireflies, tunnelLamps;
+    std::vector<Vector3> fireflies, tunnelLamps, beacons;      // the last are red, on top of towers
     Texture2D map;
 
     void build(const Track& track);
@@ -85,7 +93,3 @@ private:
     Vec2 mapCorner;
     double mapScale = 1;
 };
-
-// Street lamps stand this far apart, on alternate sides, counted along the road.
-// The ground shader lights the road to match.
-constexpr double LAMP_GAP = 32;

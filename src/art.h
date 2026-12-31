@@ -1,5 +1,5 @@
 // Where each picture sits in art/sprites.png, in pixels, and how tall it stands
-// in the world, in metres.
+// in the world, in metres. art/winter.png has the same ones after a snowfall.
 //
 // Pixels that are three quarters opaque shine by themselves: they stay bright in
 // the dark. They are inline, so that every file means the same thing by the address of one.
@@ -44,15 +44,24 @@ inline constexpr double TRAIN_CAR = 25, TRAIN_WIDTH = 3.8;
 // Building fronts, 3 metres to a floor with the street at the bottom. A lower
 // building shows only the bottom of one. Far away the smaller picture is used,
 // because the details of the larger one would only flicker.
+constexpr int FULL_FLOORS = 21;     // that fit into one
 struct Front {
     Art near, far, roof;
 };
 inline constexpr Art ROOF_PLAIN = {436, 88, 64, 6, 1.5f}, ROOF_PINK = {436, 96, 64, 6, 1.5f}, ROOF_CYAN = {436, 104, 64, 6, 1.5f};
-inline constexpr Art ROOF_TOP = {136, 256, 4, 3, 0};     // plain dark
+inline constexpr Art ROOF_TOP = {164, 1348, 32, 32, 0}, TRAIN_TOP = {200, 1348, 4, 3, 0}, FOUNDATION = {136, 256, 4, 3, 0};     // plain dark, but for the snow
 inline constexpr Front frontAt(short i, Art roof) { return {{(short)(i * 64), 256, 64, 256, 64}, {(short)(i * 32), 512, 32, 128, 64}, roof}; }
 inline constexpr Front FRONTS[] = {frontAt(0, ROOF_PLAIN), frontAt(1, ROOF_PLAIN), frontAt(2, ROOF_PINK), frontAt(3, ROOF_PLAIN),
                                    frontAt(4, ROOF_CYAN), frontAt(5, ROOF_PINK), frontAt(6, ROOF_PLAIN), frontAt(7, ROOF_PINK)};
 inline constexpr double BUILDING_WIDTH = 16, FLOOR_HEIGHT = 3;
+
+// The abandoned city: its towers and what is left of their tops, and what lies in the streets.
+inline constexpr Art BROKEN[] = {{0, 1280, 64, 24, 6}, {64, 1280, 64, 24, 6}, {128, 1280, 64, 24, 6}, {192, 1280, 64, 24, 6}};
+inline constexpr Front ruinAt(short i) { return {{(short)(i * 64), 1024, 64, 256, 64}, {(short)(256 + i * 32), 512, 32, 128, 64}, BROKEN[i % 4]}; }
+inline constexpr Front RUINS[] = {ruinAt(0), ruinAt(1), ruinAt(2), ruinAt(3), ruinAt(4), ruinAt(5), ruinAt(6), ruinAt(7)};
+inline constexpr Art WRECKS[] = {{0, 1306, 64, 24, 1.7f}, {66, 1306, 64, 24, 1.7f}, {132, 1306, 64, 24, 1.7f}}, BUS = {198, 1306, 112, 40, 3.2f};
+inline constexpr Art RUBBLE[] = {{366, 1306, 48, 20, 1.6f}, {416, 1306, 48, 20, 1.6f}};
+inline constexpr Art BARREL[] = {{312, 1306, 16, 34, 2.1f}, {330, 1306, 16, 34, 2.1f}, {348, 1306, 16, 34, 2.1f}};     // with a fire in it
 
 // Things that hang over the street, and the colour they glow in.
 struct Sign {
@@ -69,5 +78,6 @@ inline constexpr Sign TORII = {{0, 742, 208, 96, 0}, 0xF54}, PYLON = {{0, 842, 1
 inline constexpr double TORII_INSIDE = 0.77, PYLON_INSIDE = 0.68, PYLON_TOP = 0.81;    // how far out its posts begin, and where cables hang
 inline constexpr Sign BRIDGE = {{172, 88, 128, 18, 4.5f}, 0x4DF}, LANTERNS = {{304, 88, 128, 18, 4.5f}, 0xF43};
 inline constexpr Sign SIGN_TUNNEL = {{232, 160, 160, 28, 0}, 0xFC4}, SIGN_TRAIL = {{232, 190, 160, 28, 0}, 0xFC4};   // over the road before a branch
+inline constexpr Sign SIGN_CLOSED = {{0, 1348, 160, 28, 0}, 0xFB3};      // and before the abandoned city
 inline constexpr Sign ARROWS[] = {{{168, 160, 60, 14, 2.6f}, 0xFB2}, {{168, 176, 60, 14, 2.6f}, 0xFB2}};     // on the wall of a tunnel, to the left and to the right
 }

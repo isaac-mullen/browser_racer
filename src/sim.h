@@ -103,7 +103,7 @@ struct Place {
 };
 
 // What lies along a stretch of road. The car feels nothing of it.
-enum class Scenery : uint8_t { CITY, FOREST, PLAZA, MOUNTAIN, WOODS };
+enum class Scenery : uint8_t { CITY, FOREST, PLAZA, MOUNTAIN, WOODS, RUINS };
 
 // A train line, a river or the shore of the sea, from point to point. The height is
 // that of the rails or of the water. The sea is to the right of its shore.
@@ -139,6 +139,7 @@ struct Track {
     std::vector<Gate> gates;    // checkpoints in order, the finish last
     Vec2 start, startDir;
     std::vector<Path> paths;
+    bool snow = false;          // lies everywhere but on the road and goes on falling. Only for show too
 
     // Reads the text format described in the README. Returns null if the track
     // is good, otherwise what is wrong with it.

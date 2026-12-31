@@ -29,7 +29,7 @@ export function noise() {      // -1 to 1, the same every time
 export const fraction = (x) => x - Math.floor(x);
 
 // One turn of a sawtooth wave. Rounding off its jump keeps it from sounding harsh.
-function saw(phase, slope) {
+export function saw(phase, slope) {
   const value = 2 * phase - 1;
   if (phase < slope) return value + (phase / slope - 1) ** 2;
   if (phase > 1 - slope) return value - ((phase - 1) / slope + 1) ** 2;
@@ -54,6 +54,26 @@ export function filter(out, count, cutoff, resonance = 0.7, kind = 0, loop = fal
     const input = out[i < 0 ? i + count : i], v3 = input - b, band = a1 * a + a2 * v3, low = b + a2 * a + a3 * v3;
     a = 2 * band - a; b = 2 * low - b;
     if (i >= 0) out[i] = kind === 0 ? low : kind === 1 ? band : input - damping * band - low;
+  }
+}
+
+// The filter of the first synthesizers: four soft steps in a row, whose end is fed back to the
+// beginning. That makes it whistle around the cutoff, up to a howl at a resonance of 4, and
+// it gets warm rather than harsh when it is driven hard.
+export function ladder(out, count, cutoff, resonance = 1, loop = false) {
+  let a = 0, b = 0, c = 0, d = 0, step = 0, share = 0, whole = 0;
+  for (let i = loop ? -8192 : 0; i < count; i++) {
+    if (i % 32 === 0) {
+      const g = Math.tan(Math.PI * Math.min(typeof cutoff === 'number' ? cutoff : cutoff(i / RATE), RATE * 0.45) / RATE);
+      step = g / (1 + g); share = 1 / (1 + g); whole = 1 / (1 + resonance * step ** 4);
+    }
+    const back = share * (((a * step + b) * step + c) * step + d);
+    const input = Math.tanh(((1 + 0.6 * resonance) * out[i < 0 ? i + count : i] - resonance * back) * whole);
+    let v = (input - a) * step, y = v + a; a = y + v;
+    v = (y - b) * step; y = v + b; b = y + v;
+    v = (y - c) * step; y = v + c; c = y + v;
+    v = (y - d) * step; y = v + d; d = y + v;
+    if (i >= 0) out[i] = y;
   }
 }
 

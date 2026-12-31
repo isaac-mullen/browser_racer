@@ -292,10 +292,11 @@ const char* Track::load(const char* text) {
             continue;
         }
         samePath = false;
+        if (std::sscanf(row, "%15s %1s", word, extra) == 1 && !std::strcmp(word, "snow")) { snow = true; continue; }
         if (std::sscanf(row, "scenery %15s %1s", word, extra) == 1) {
-            constexpr const char* NAMES[] = {"city", "forest", "plaza", "mountain", "woods"};
+            constexpr const char* NAMES[] = {"city", "forest", "plaza", "mountain", "woods", "ruins"};
             const auto name = std::find_if(std::begin(NAMES), std::end(NAMES), [&](const char* n) { return !std::strcmp(n, word); });
-            if (name == std::end(NAMES)) return "scenery must be city, forest, plaza, mountain or woods";
+            if (name == std::end(NAMES)) return "scenery must be city, forest, plaza, mountain, woods or ruins";
             area = (Scenery)(name - NAMES);
             continue;
         }
@@ -319,7 +320,7 @@ const char* Track::load(const char* text) {
         point.scenery = area, point.rails = sides.sides, point.gap = sides.gap;
         int read = 0;
         if (std::sscanf(row, "%lf %lf%n", &point.pos.x, &point.pos.z, &read) != 2)
-            return "expected 'width W', 'X Z', 'X Z HEIGHT', 'scenery NAME', 'rails SIDE', 'branch W', or 'train', 'river' or 'sea' with X Z HEIGHT";
+            return "expected 'width W', 'snow', 'X Z', 'X Z HEIGHT', 'scenery NAME', 'rails SIDE', 'branch W', or 'train', 'river' or 'sea' with X Z HEIGHT";
         const char* rest = row + read;
         if (std::sscanf(rest, "%lf%n", &point.height, &read) == 1) rest += read;
         while (std::sscanf(rest, "%15s%n", word, &read) == 1) {

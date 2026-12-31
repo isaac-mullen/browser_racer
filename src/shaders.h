@@ -66,8 +66,10 @@ void main() {
 
 // Everything the ground can be made of has a small shader of its own, which is a paint()
 // between these two pieces. A single one for all of it would be slow: some computers work
-// out every part of a shader for every pixel, needed or not.
-#define GROUND_HEAD R"(#version 100
+// out every part of a shader for every pixel, needed or not. In front of all that goes a line
+// that tells whether there is snow.
+inline const char *GROUND_BARE = "#version 100\n", *GROUND_SNOW = "#version 100\n#define SNOW\n";
+#define GROUND_HEAD R"(
 precision highp float;
 varying vec3 spot;
 varying vec3 normal;
@@ -94,6 +96,20 @@ vec3 detail(sampler2D tile, vec2 at, vec3 base) {
 // A different number from 0 to 1 for each square.
 float chance(vec2 square) { return fract(sin(dot(mod(square, 511.0), vec2(12.9898, 78.233))) * 43758.5453); }
 
+#ifdef SNOW
+// Fresh snow, not quite even. What was cleared off a road lies beside that in a bank.
+vec3 snow(vec2 at) {
+    vec3 c = mix(vec3(0.76, 0.83, 0.97), vec3(0.85, 0.91, 1.03), mix(0.5, step(0.5, chance(floor(at / 2.5))), shown(2.5)));
+    float bit = chance(floor(at * vec2(3.0, 2.0)));
+    c = mix(c, vec3(1.0, 1.05, 1.12), step(0.92, bit) * shown(0.5));
+    return mix(c, vec3(0.64, 0.71, 0.88), step(bit, 0.06) * shown(0.5));
+}
+vec3 wilds(vec2 at, float grass) {
+    float rim = abs(road.x) - halfWidth - 0.8;
+    vec3 c = snow(at);
+    return tag.b > 0.5 ? c * mix(1.0, abs(rim) < 0.35 ? 0.62 : rim < 1.6 ? 1.12 : 1.0, shown(0.8)) : c;
+}
+#else
 // The floor of the deep woods, or stony ground up in the mountains.
 vec3 wilds(vec2 at, float grass) {
     vec3 c = mix(vec3(0.34, 0.35, 0.42), vec3(0.17, 0.27, 0.27), grass);
@@ -102,6 +118,7 @@ vec3 wilds(vec2 at, float grass) {
     c = mix(c, mix(vec3(0.5, 0.5, 0.58), vec3(0.28, 0.42, 0.36), grass), step(0.86, bit) * shown(0.5));
     return mix(c, c * 0.6, step(bit, 0.08) * shown(0.5));
 }
+#endif
 
 // Slopes facing the moon are lighter.
 float slope() { return 0.7 + 0.3 * normal.y + 0.4 * normal.x; }
@@ -125,18 +142,32 @@ void main() {
     // A tunnel has nothing to see by but its own lamps, 16 metres apart as rock.cpp placed them.
     if (tag.a < 0.5) {
         float near = (mod(road.y, 16.0) - 8.0) / 8.0;
-        lit = vec3(1.0, 0.68, 0.36) * (1.15 - 0.6 * near * near), murk = vec3(0.27, 0.15, 0.1);
+#ifdef SNOW
+        lit = vec3(0.5, 0.78, 1.0), murk = vec3(0.1, 0.2, 0.36);
+#else
+        lit = vec3(1.0, 0.68, 0.36), murk = vec3(0.27, 0.15, 0.1);
+#endif
+        lit *= 1.15 - 0.6 * near * near;
     }
     c *= mix(withBeam(spot, lit), vec3(1.0), shine);
     gl_FragColor = vec4(mix(c, murk, hazeAt(away) * (1.0 - 0.6 * shine)), 1.0);
 })"
 
-// Concrete in blocks, and the walls and lamps of a tunnel.
+// Concrete in blocks, and the walls and lamps of a tunnel. In the snow those are of ice.
 inline const char* STONE_FRAGMENT = GROUND_HEAD R"(
 void paint() {
     c = mix(vec3(0.17, 0.17, 0.25), vec3(0.62, 0.62, 0.72), tag.g);
     c *= mix(1.0, 0.7, (1.0 - step(0.4, mod(road.y, 8.0))) * shown(1.0));
+#ifdef SNOW
+    if (tag.a < 0.5) {
+        float lean = road.y + 0.8 * spot.y, facet = chance(vec2(floor(lean / 2.2), floor((spot.y + 0.3 * road.y) / 1.7)));
+        c = mix(vec3(0.3, 0.42, 0.6), vec3(0.6, 0.76, 0.92), tag.g) * mix(1.0, 0.72 + 0.5 * facet, shown(1.7));
+        c = mix(c, vec3(0.9, 0.97, 1.0), step(0.93, facet) * shown(0.8));
+        if (tag.g > 0.95) c = vec3(0.85, 0.96, 1.0), shine = 1.0;
+    } else if (normal.y > 0.9 && tag.g > 0.3) c = snow(spot.xz);
+#else
     if (tag.a < 0.5 && tag.g > 0.95) c = vec3(1.0, 0.9, 0.65), shine = 1.0;
+#endif
 })" GROUND_TAIL;
 
 inline const char* TARMAC_FRAGMENT = GROUND_HEAD R"(
@@ -150,6 +181,10 @@ void paint() {
         c = tag.g > 0.5 ? mix(BLACK, YELLOW, stripe(road.y, 3.0)) : mix(KERB_B, KERB_A, stripe(road.y, 3.0));
         shine = tag.g > 0.5 ? 0.6 : 0.0;
         if (side > halfWidth + 0.5) c *= 0.75;
+#ifdef SNOW
+        // A little has crept over it on the straights.
+        if (tag.g < 0.5 && side > halfWidth + 0.8 - 0.7 * chance(vec2(floor(road.y * 1.5), sign(road.x)))) c = snow(spot.xz);
+#endif
     } else {
         c = detail(texture1, road, mix(ROAD_A, ROAD_B, stripe(road.y, 8.0)));
         if (abs(road.x) < max(0.25, column * 1.1) * 0.5) {
@@ -194,7 +229,12 @@ void paint() {
         float layer = floor(spot.y / 0.9), block = floor(at.y / 1.8 + 0.5 * mod(layer, 2.0));
         c = mix(vec3(0.33, 0.35, 0.44), vec3(0.45, 0.47, 0.56), mix(0.5, chance(vec2(block, layer)), shown(1.2)));
         c *= mix(1.0, 0.6, step(fract(spot.y / 0.9), 0.2) * shown(0.5));
+#ifdef SNOW
+        c = mix(c, snow(at), step(0.55, fract(spot.y / 0.9)) * step(0.4, chance(vec2(block, layer + 9.0))) * shown(0.8));
+    } else c = wilds(spot.xz, 0.0);
+#else
     } else c = tag.g > 0.5 ? meadow(spot.xz) : detail(texture0, at, mix(STONE_A, STONE_B, dark));
+#endif
     c *= slope();
     lightStreet();
 })" GROUND_TAIL;
@@ -209,8 +249,14 @@ vec3 rock(float grass) {
     float block = floor(run / wide + chance(vec2(layer, 17.0)));
     float shade = mix(0.5, 0.62 * chance(vec2(layer, 3.0)) + 0.38 * chance(vec2(block, layer)), shown(1.5));
     vec3 c = mix(vec3(0.25, 0.25, 0.33), vec3(0.47, 0.46, 0.55), shade);
+#ifdef SNOW
+    // It lies on every ledge that is wide enough.
+    float ledge = step(fract(up / 1.5), 0.12 + 0.4 * chance(vec2(floor(run / 1.3), layer)));
+    return mix(c, vec3(0.74, 0.81, 0.94), ledge * step(0.3, chance(vec2(block, layer + 40.0))) * mix(0.5, 1.0, shown(1.0)));
+#else
     c *= mix(1.0, 0.68, step(fract(up / 1.5), 0.17) * shown(0.5));
     return mix(c, vec3(0.2, 0.33, 0.31), step(0.8, chance(vec2(block, layer + 40.0))) * grass * shown(1.5));     // moss
+#endif
 }
 
 void paint() {
@@ -218,14 +264,27 @@ void paint() {
     lightStreet();
 })" GROUND_TAIL;
 
-// A river, with the lights of the city on it.
+// A river, with the lights of the city on it. In the snow it is frozen.
 inline const char* RIVER_FRAGMENT = GROUND_HEAD R"(
+#ifdef SNOW
+void paint() {
+    vec2 at = floor(spot.xz * 2.0) / 2.0;
+    vec2 bent = at + vec2(9.0 * sin(at.y * 0.06) + 3.0 * sin(at.y * 0.23), 9.0 * sin(at.x * 0.07) + 3.0 * sin(at.x * 0.19));
+    vec2 crack = abs(fract(bent / vec2(23.0, 17.0)) - 0.5);
+    float drift = 0.5 + 0.28 * sin(at.x * 0.11 + 2.0 * sin(at.y * 0.05)) + 0.28 * sin(at.y * 0.13 + 1.7 * sin(at.x * 0.04));
+    c = mix(vec3(0.3, 0.44, 0.62), vec3(0.36, 0.52, 0.7), mix(0.5, step(0.5, chance(floor(bent / vec2(23.0, 17.0)))), shown(8.0)));
+    c = mix(c, vec3(0.62, 0.78, 0.92), step(0.485, max(crack.x, crack.y)) * shown(0.8));
+    if (drift + 0.2 * chance(floor(at / 1.5)) > 0.72) c = snow(spot.xz);
+}
+#else
 void paint() {
     vec2 square = floor(spot.xz);
     float glint = chance(square + floor(clock * 1.5 + 3.0 * chance(square + 7.0)));
     shine = step(0.92, glint) * shown(1.2);
     c = mix(vec3(0.16, 0.26, 0.42), mix(left, right, step(0.96, glint)), 0.75 * shine);
-})" GROUND_TAIL;
+}
+#endif
+)" GROUND_TAIL;
 
 // The open sea. What glints on it is in squares that are as large as one row of pixels is
 // deep, which makes them wide and flat, and most of it lies below the moon and the city.
@@ -253,7 +312,7 @@ void paint() {
 // Pictures from the sprite sheet, standing in the world. Pixels that are three
 // quarters opaque shine by themselves. The colour of a corner says how it is lit:
 // red and alpha by the lamps on the left and right, green by the sky. Blue is how
-// well its shine carries through the haze.
+// well its shine carries through the haze, or none if it is out.
 inline const char* SPRITE_VERTEX = R"(#version 100
 attribute vec3 vertexPosition;
 attribute vec2 vertexTexCoord;
@@ -286,7 +345,7 @@ uniform sampler2D texture0;
 void main() {
     vec4 t = texture2D(texture0, at);
     if (t.a < 0.5) discard;
-    bool shines = t.a < 0.9;
+    bool shines = t.a < 0.9 && carries > 0.01;
     gl_FragColor = vec4(mix(shines ? t.rgb : t.rgb * lit, fog, shines ? faded * (1.0 - carries) : faded), 1.0);
 })";
 

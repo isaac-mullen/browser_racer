@@ -197,7 +197,7 @@ test('hills and scenery are only for show', async () => {
   near(highest, 10, 0.01, 'height');
   assert.equal(run.timeMs, flat.timeMs);
   for (let i = 0; i < sim._sim_line_count(); i++) assert.equal(sim._sim_rail(i, 0) + sim._sim_rail(i, 1), 0);
-  for (const name of ['forest', 'plaza', 'mountain', 'woods']) {
+  for (const name of ['forest', 'plaza', 'mountain', 'woods', 'ruins', 'ruins\nsnow']) {
     const dressed = await newSim(HILL.replace('100 0', `scenery ${name}\n100 0`) + 'train -50 90 3\ntrain 700 90 3\nriver 250 -90 -4\nriver 250 90 -4\nsea 700 9 -2\nsea -90 9 -2\n');
     assert.equal(dressed.replay(run.inputs), run.timeMs);
   }
@@ -859,7 +859,7 @@ test('broken track files are refused with a reason', async () => {
     ['width 12\n' + '#'.repeat(200) + '\n', /long/],
     ['width 12\n0 0\n50 0 300\n90 0\n', /range/], ['width 12\n0 0\n50 0 8 bridge\n', /cannot be on a bridge/],
     ['width 12\n0 0\n50 0 8 bridge\n90 0 8 bridge\n140 0\n', /needs a checkpoint/], ['width 12\n0 0\n50 0\nloop 20 20\n90 20\n', /expected/],
-    ['width 12\nscenery moon\n0 0\n50 0\n', /city, forest, plaza, mountain or woods/], ['width 12\n0 0\n50 0\ntrain 0 9\n', /expected/],
+    ['width 12\nscenery moon\n0 0\n50 0\n', /city, forest, plaza, mountain, woods or ruins/], ['width 12\nsnow deep\n0 0\n50 0\n', /expected/], ['width 12\n0 0\n50 0\ntrain 0 9\n', /expected/],
     ['width 12\n0 0\n50 0\nriver 0 9 1\n', /at least two/], ['width 12\n0 0\n50 0\ntrain 0 9 1\n\ntrain 9 9 1\n', /at least two/],
     ['width 12\n0 0\n50 0\nsea 0 9 1\n', /at least two/], ['width 12\n0 0\n50 0\nsea 0 9 1\nsea 0 9 1\n', /close/],
     ['width 12\n0 0\n50 0 8 tunnel\n', /in a tunnel/], ['width 12\n0 0\n50 0 8 tunnel\n90 0 8 tunnel\n140 0\n', /needs a checkpoint/],

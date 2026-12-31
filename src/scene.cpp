@@ -5,6 +5,7 @@
 #include <cmath>
 #include <iterator>
 #include <span>
+#include <string>
 
 #include "art.h"
 #include "car_model.h"
@@ -18,14 +19,14 @@
 
 static World world;
 static CarModel carModel;
-static Texture2D sprites, sky, skyline, coastline, treeline;
+static Texture2D sprites, sky, skyline, coastline, snowline, treeline, paving, asphalt;
 static Material groundMaterials[GROUNDS], plainMaterial;
 static Shader spriteShader, glowShader, outlineShader, screenShader;
 static RenderTexture2D screen, carPicture;
 static int pixelSize = 1;               // real pixels to one game pixel
 
 constexpr Color BOOST = rgb(0x26F);     // the glow of burning nitrous
-constexpr Color SODIUM = rgb(0xFA4);    // and of the lamps in a tunnel
+constexpr Color SODIUM = rgb(0xFA4), ICY = rgb(0x8CF);      // and of the lamps in a tunnel, the second between walls of ice
 
 static void set(const Shader& shader, const char* name, float value) {
     SetShaderValue(shader, GetShaderLocation(shader, name), &value, SHADER_UNIFORM_FLOAT);
@@ -40,7 +41,7 @@ static void set(const Shader& shader, const char* name, Color value) {
     set(shader, name, Vector3{value.r / 255.0f, value.g / 255.0f, value.b / 255.0f});
 }
 static void setGround(const char* name, auto value) {
-    for (const Material& material : groundMaterials) set(material.shader, name, value);
+    for (const Material& material : groundMaterials) if (material.shader.id) set(material.shader, name, value);
 }
 // Also for the pictures that stand on it.
 static void setWorld(const char* name, auto value) { setGround(name, value), set(spriteShader, name, value); }
@@ -53,6 +54,9 @@ static Color add(Color a, Color b, double share) {
     const auto one = [share](int p, int q) { return (unsigned char)std::lround(std::fmin(p + q * share, 255)); };
     return {one(a.r, b.r), one(a.g, b.g), one(a.b, b.b), a.a};
 }
+
+// Snow in the air makes the distance lighter.
+static Color hazeNow() { return game.track.snow ? mix(game.theme->haze, game.theme->light, 0.35) : game.theme->haze; }
 
 static Vector3 spot(Vec2 p, double up = 0) { return {(float)p.x, (float)up, (float)p.z}; }
 
@@ -96,7 +100,7 @@ static int drawCarPicture() {
     // Even in the dark, the player must be able to see their own car.
     const Lamplight lamps = world.lamplight(car.pos);
     const Color night = add(add(mix(game.theme->light, WHITE, 0.3), game.theme->left, 0.5 * lamps.left), game.theme->right, 0.5 * lamps.right);
-    const Color light = mix(night, rgb(0xFC8), 0.8 * game.feel.under);
+    const Color light = mix(night, game.track.snow ? rgb(0xADF) : rgb(0xFC8), 0.8 * game.feel.under);
 
     BeginTextureMode(carPicture);
     ClearBackground(BLANK);
@@ -137,7 +141,8 @@ static Vector2 wayBelow(double column) {
 static void drawSky() {
     const Theme& theme = *game.theme;
     const View& view = game.view;
-    const bool coast = world.land.sea() > -100;
+    const bool coast = world.land.sea() > -100, snow = game.track.snow;
+    const Color haze = hazeNow();
     const double scroll = std::floor(skyAhead() - view.width / 2.0);
 
     const int horizon = view.horizon + (int)std::lround(view.focal * std::tan(view.pitch)), middle = horizon * 6 / 10;
@@ -148,11 +153,15 @@ static void drawSky() {
         DrawTexturePro(picture, from, {0, (float)(bottom - picture.height), from.width, from.height}, {0, 0}, 0, tint);
     };
     strip(sky, horizon, theme.moonTint, scroll);
-    strip(coast ? coastline : skyline, horizon + 2, theme.skylineTint, scroll);
+    if (snow) {     // on the mountains it has the colour of the snow on the ground
+        const Color c = theme.light;
+        const double full = 255.0 / std::max({c.r, c.g, c.b});
+        strip(snowline, horizon + 2, mix(theme.skylineTint, {(unsigned char)(c.r * full), (unsigned char)(c.g * full), (unsigned char)(c.b * full), 255}, 0.5), scroll);
+    } else strip(coast ? coastline : skyline, horizon + 2, theme.skylineTint, scroll);
 
-    // Traffic in the air over the city: white lights coming, red ones going.
+    // Traffic in the air over the city: white lights coming, red ones going. None where nobody lives.
     const double from = coast ? CITY - 125 : 0, span = coast ? 250 : skyline.width;
-    for (int i = 0; i < (coast ? 16 : 42); i++) {
+    for (int i = 0; i < (snow ? 0 : coast ? 16 : 42); i++) {
         const int lane = i % 3, height = 34 + lane * 13 + i * 7 % 4;
         const double place = i * 97.3 + game.feel.clock * (lane == 1 ? -1 : 1) * (7 + i % 5);
         const double along = from + place - std::floor(place / span) * span - scroll;
@@ -160,8 +169,8 @@ static void drawSky() {
         DrawRectangle(x, horizon - height, 2, 1, lane == 1 ? rgb(0xF45, 200) : rgb(0xFEC, 200));
     }
     // In the deep woods there are only trees all round. They come up from behind the land.
-    if (game.feel.woods > 0.02) strip(treeline, horizon + 2 + (int)std::lround((1 - game.feel.woods) * treeline.height), mix(theme.haze, theme.low, 0.12), std::floor(2 * skyAhead()));
-    DrawRectangle(0, horizon, view.width, view.height, theme.haze);     // beyond the last of the land
+    if (game.feel.woods > 0.02) strip(treeline, horizon + 2 + (int)std::lround((1 - game.feel.woods) * treeline.height), mix(haze, theme.low, 0.12), std::floor(2 * skyAhead()));
+    DrawRectangle(0, horizon, view.width, view.height, haze);     // beyond the last of the land
 }
 
 static Frame gateFrame(const Gate& gate) {
@@ -194,7 +203,7 @@ static void drawGround() {
 
 // How a corner of a picture is lit: by street lamps, and by the sky. Haze and
 // headlights are added by the shader, and `carries` is how well what shines by
-// itself gets through the haze.
+// itself gets through the haze: 0 if it is switched off.
 struct Light {
     Lamplight lamps;
     double sky = 1, carries = 0.4;
@@ -235,16 +244,28 @@ static void drawArt(const Art& a, Vector3 pos, double metres, Light light, bool 
     drawFacing(a, depth, view.column(pos), view.row(pos), view.focal / depth * a.w * metres / a.h, view.focal / depth * metres, light, flip);
 }
 
-static bool isKoi(const Prop& prop) { return prop.art == &art::KOI[0] || prop.art == &art::KOI[1]; }
+// Whether something that shines does so right now. What is failing flickers, though never
+// more than three times a second, and is out for a few seconds now and then.
+static bool shines(Power power, Vec2 place) {
+    if (power != FAILING || game.calm) return power != DEAD;
+    const double t = game.feel.clock + std::fmod(std::fabs(place.x * 7 + place.z * 3), 1000);
+    const uint32_t mood = scramble((uint32_t)(t / 3)) % 5;
+    return mood > 2 || (mood && scramble((uint32_t)(t * 6)) % 4);
+}
+
 static bool isAtSea(const Prop& prop) { return prop.art == &art::SHIP || prop.art == &art::LIGHTHOUSE; }
 
 static void drawProp(const Prop& prop) {
     const Vector3 ahead = game.view.eye.forward;
     const Art* a = prop.art;
     if (a == &art::BOARD && prop.facing.x * ahead.x + prop.facing.z * ahead.z < -0.3) a = &art::BOARD_BACK;
+    if (a == &art::BARREL[0]) a = &art::BARREL[(uint32_t)(game.feel.clock * 8 + std::fabs(prop.pos.x)) % std::size(art::BARREL)];
     Vector3 pos = prop.pos;
-    if (isKoi(prop)) pos.y += (float)(1.2 * std::sin(game.feel.clock * 0.9 + pos.x));     // it swims in the air
-    drawArt(*a, pos, prop.metres, {prop.lit, prop.sky, isAtSea(prop) ? 0.85 : isKoi(prop) ? 0.7 : 0.4}, prop.flip);
+    if (isFish(prop)) {
+        if (!shines(prop.power, {pos.x, pos.z})) return;
+        pos.y += (float)(1.2 * std::sin(game.feel.clock * 0.9 + pos.x));     // it swims in the air
+    }
+    drawArt(*a, pos, prop.metres, {prop.lit, prop.sky, isAtSea(prop) ? 0.85 : isFish(prop) ? 0.7 : 0.4}, prop.flip);
 }
 
 static void drawBuilding(const Building& building) {
@@ -260,11 +281,16 @@ static void drawBuilding(const Building& building) {
     const Vector3 eye = game.view.eye.pos;
     const double foot = building.foot, high = foot + building.height;
     const bool near = game.view.depth(spot(building.centre, foot)) < 75;
+    // A lower one shows only the bottom of its picture, and one that is higher than that
+    // has the upper floors twice.
     Art front = near ? building.front->near : building.front->far;
-    const int rows = (int)std::lround(building.height * front.h / front.metres);
-    front.y += front.h - rows, front.h = rows;
+    const int floors = (int)std::lround(building.height / art::FLOOR_HEIGHT), lower = std::min(floors, art::FULL_FLOORS), rows = (int)std::lround(front.h * art::FLOOR_HEIGHT / front.metres);
+    const double seam = foot + lower * art::FLOOR_HEIGHT;
+    front.y += front.h - lower * rows, front.h = lower * rows;
+    Art upper = front;
+    upper.h = (floors - lower) * rows;
     // The street lights up the foot of the houses, each side in its own colour.
-    const double glow = building.row ? 0.12 : 0.4;
+    const double glow = building.abandoned ? 0.03 : building.row ? 0.12 : 0.4;
     const Lamplight street = building.side < 0 ? Lamplight{glow, 0} : Lamplight{0, glow};
     for (const Vec2 out : {building.dir, Vec2{-building.dir.x, -building.dir.z}, Vec2{-building.dir.z, building.dir.x}, Vec2{building.dir.z, -building.dir.x}}) {
         const Vec2 wall = {building.centre.x + out.x * half, building.centre.z + out.z * half};
@@ -272,8 +298,9 @@ static void drawBuilding(const Building& building) {
         const Vec2 left = {wall.x - out.z * half, wall.z + out.x * half}, right = {wall.x + out.z * half, wall.z - out.x * half};
         // Walls facing different ways differ a little, or corners would not show.
         const Light top = {{}, 0.72 + 0.28 * (out.x * 0.8 + out.z * 0.6), 0.25}, bottom = {street, top.sky, top.carries};
-        hang(front, upright(left, right, foot, high), top, bottom);
-        if (foot - building.base > 0.5) hang(art::ROOF_TOP, upright(left, right, building.base - 1, foot), {{}, 0.8}, {{}, 0.5});    // on a slope
+        hang(front, upright(left, right, foot, seam), top, bottom);
+        if (upper.h > 0) hang(upper, upright(left, right, seam, high), top, top);
+        if (foot - building.base > 0.5) hang(art::FOUNDATION, upright(left, right, building.base - 1, foot), {{}, 0.8}, {{}, 0.5});    // on a slope
         const Art& roof = building.front->roof;
         hang(roof, upright(left, right, high, high + roof.metres), top, top);
     }
@@ -296,7 +323,8 @@ static void drawBanner(const Gate& gate, const Art& a) {
 static void drawHanging(const Hanging& hanging) {
     const Art& a = hanging.sign->art;
     const Corners corners = upright(hanging.left, hanging.right, hanging.bottom, hanging.bottom + hanging.metres);
-    hang(a, corners, {}, {}, game.view.column(spot(hanging.left, hanging.bottom)) > game.view.column(spot(hanging.right, hanging.bottom)));     // no mirror writing from behind
+    const Light light = shines(hanging.power, hanging.left) ? Light{} : Light{{}, 0.6, 0};
+    hang(a, corners, light, light, game.view.column(spot(hanging.left, hanging.bottom)) > game.view.column(spot(hanging.right, hanging.bottom)));     // no mirror writing from behind
 }
 
 // A spot behind the exhausts: 0 is between the two, -1 and 1 are in line with them.
@@ -365,7 +393,7 @@ static void drawTrainCar(const TrainCar& car) {
     const bool behind = (eye.x - car.back.x) * x + (eye.z - car.back.z) * z < 0;
     const Vector3& end = behind ? car.back : car.front;
     hang(art::TRAIN_END, Corners{at(end, -1, tall), at(end, -1, 0), at(end, 1, 0), at(end, 1, tall)}, light, light);
-    if (eye.y > car.front.y + tall) hang(art::ROOF_TOP, Corners{at(car.front, -1, tall), at(car.back, -1, tall), at(car.back, 1, tall), at(car.front, 1, tall)}, {}, {});
+    if (eye.y > car.front.y + tall) hang(art::TRAIN_TOP, Corners{at(car.front, -1, tall), at(car.back, -1, tall), at(car.back, 1, tall), at(car.front, 1, tall)}, {}, {});
 }
 
 // Everything that stands up, from the furthest to the nearest.
@@ -417,7 +445,8 @@ static void drawItem(const Item& item) {
     case PROP: drawProp(world.props[item.index]); break;
     case LAMP: {
         const Lamp& lamp = world.lamps[item.index];
-        drawArt(art::LAMP, lamp.pos, art::LAMP.metres, {lamp.side < 0 ? Lamplight{0.4, 0} : Lamplight{0, 0.4}}, game.view.column(lamp.head) < game.view.column(lamp.pos));
+        const Light light = !lamp.lit ? Light{{}, 1, 0} : lamp.side < 0 ? Light{{0.4, 0}} : Light{{0, 0.4}};
+        drawArt(art::LAMP, lamp.pos, art::LAMP.metres, light, game.view.column(lamp.head) < game.view.column(lamp.pos));
         break;
     }
     case BUILDING: drawBuilding(world.buildings[item.index]); break;
@@ -559,10 +588,10 @@ static void drawGlows() {
     BeginShaderMode(glowShader);
     rlBegin(RL_QUADS);
     for (const Lamp& lamp : world.lamps)
-        if (!inTheWay(lamp.pos, art::LAMP, art::LAMP.metres)) drawGlow(lamp.head, 2.8, lamp.side < 0 ? game.theme->left : game.theme->right, 0.8);
+        if (lamp.lit && !inTheWay(lamp.pos, art::LAMP, art::LAMP.metres)) drawGlow(lamp.head, 2.8, lamp.side < 0 ? game.theme->left : game.theme->right, 0.8);
     for (const Hanging& hanging : world.hangings) {
         const float metres = hanging.sign->art.metres;
-        if (metres <= 0) continue;
+        if (metres <= 0 || !shines(hanging.power, hanging.left)) continue;
         const double x = hanging.right.x - hanging.left.x, z = hanging.right.z - hanging.left.z;
         const int count = (int)std::fmax(1, std::round(std::hypot(x, z) / metres / 1.6));       // one is enough unless it is wide
         for (int i = 0; i < count; i++) {
@@ -570,10 +599,13 @@ static void drawGlows() {
             drawGlow(spot({hanging.left.x + x * along, hanging.left.z + z * along}, hanging.bottom + metres / 2), metres * 0.9, rgb(hanging.sign->glow), 0.35);
         }
     }
-    for (const Vector3 lamp : world.tunnelLamps) drawGlow(lamp, 2.6, SODIUM, 0.75);
+    for (const Vector3 lamp : world.tunnelLamps) drawGlow(lamp, 2.6, game.track.snow ? ICY : SODIUM, 0.75);
+    for (const Vector3 beacon : world.beacons) drawGlow(beacon, 3, rgb(0xF23), 0.5 + 0.5 * std::sin(game.feel.clock * 2 + beacon.x));
     for (const Prop& prop : world.props) if (prop.art == &art::LIGHTHOUSE) drawBeams(prop);
     for (const Prop& prop : world.props)
-        if (isKoi(prop)) drawGlow(Vector3Add(prop.pos, {0, (float)prop.metres / 2, 0}), prop.metres * 0.9, prop.art == &art::KOI[0] ? rgb(0xF5B) : rgb(0x4DF), 0.4);
+        if (isFish(prop) && shines(prop.power, {prop.pos.x, prop.pos.z})) drawGlow(Vector3Add(prop.pos, {0, (float)prop.metres / 2, 0}), prop.metres * 0.9, prop.art == &art::KOI[0] ? rgb(0xF5B) : rgb(0x4DF), 0.4);
+    for (const Prop& prop : world.props)
+        if (prop.art == &art::BARREL[0]) drawGlow(Vector3Add(prop.pos, {0, 1.9f, 0}), 4, rgb(0xF82), 0.55 + 0.08 * std::sin(game.feel.clock * 11 + prop.pos.x) + 0.06 * std::sin(game.feel.clock * 17));
     for (const TrainCar& car : trainCars) {
         const Vector3 up = {0, 2, 0};
         drawGlow(Vector3Add(Vector3Lerp(car.front, car.back, 0.5f), up), 12, rgb(0x7AD), 0.35);
@@ -600,15 +632,58 @@ static void drawGlows() {
     EndMode3D();
 }
 
+// Flakes of snow all round the camera. Each hangs in the world and slowly sinks, so the car
+// really drives through them, and one that is left behind returns further ahead.
+static void drawSnow() {
+    constexpr int FLAKES = 600;
+    constexpr double WIDE = 64, HIGH = 34, AHEAD = 27, FAR = 56;
+    const View& view = game.view;
+    const double clock = game.feel.clock;
+    const Vector3 middle = view.eye.at(AHEAD, 0, 0), rush = Vector3Scale(game.frame.forward, (float)(game.calm ? 0 : speedOf(game.car) / 150));     // how far it goes while the picture is taken
+    const Color color = mix(game.theme->light, WHITE, 0.8);
+    const auto wrap = [](double v, double centre, double size) { return (float)(centre + std::remainder(v - centre, size)); };
+    view.begin3D();
+    rlDisableDepthMask();
+    rlSetTexture(rlGetTextureIdDefault());
+    rlBegin(RL_QUADS);
+    for (int i = 0; i < FLAKES; i++) {
+        const uint32_t n = scramble(90000 + (uint32_t)i), m = scramble(n);
+        const double sway = 0.5 * std::sin(clock * (0.7 + (m & 7) / 10.0) + i);
+        const Vector3 p = {wrap((n & 1023) / 1024.0 * WIDE + clock * 0.9 + sway, middle.x, WIDE), wrap((n >> 10 & 1023) / 1024.0 * HIGH - clock * (1.3 + (m >> 3 & 7) / 10.0), middle.y, HIGH),
+                           wrap((n >> 20 & 1023) / 1024.0 * WIDE + clock * 0.4 - sway, middle.z, WIDE)};
+        const double depth = view.depth(p);
+        if (depth < 3 || depth > FAR || p.y < landUnder(p)) continue;      // it cannot get into a tunnel
+        const double size = depth < 7 ? 3 : depth < 16 ? 2 : 1, x = std::floor(view.column(p)), y = std::floor(view.row(p));
+        const Vector3 before = Vector3Add(p, rush);
+        double dx = view.column(before) - view.column(p), dy = view.row(before) - view.row(p), long_ = std::hypot(dx, dy);
+        const double most = 4 * size, strength = std::fmin(1, 2 * (1 - depth / FAR)) / (1 + long_ / 25);
+        if (long_ > most) dx *= most / long_, dy *= most / long_, long_ = most;
+        rlColor4ub(color.r, color.g, color.b, (unsigned char)(255 * strength));
+        rlTexCoord2f(0, 0);
+        const auto put = [&](double column, double row, double away) { const Vector3 v = view.at(column, row, away); rlVertex3f(v.x, v.y, v.z); };
+        if (long_ < 1.5) {
+            put(x, y, depth), put(x, y + size, depth), put(x + size, y + size, depth), put(x + size, y, depth);
+        } else {
+            const double u = -dy / long_ * size / 2, v = dx / long_ * size / 2, far = view.depth(before);
+            put(x + u, y + v, depth), put(x - u, y - v, depth), put(x + dx - u, y + dy - v, far), put(x + dx + u, y + dy + v, far);
+        }
+    }
+    rlEnd();
+    rlSetTexture(0);
+    rlEnableDepthMask();
+    EndMode3D();
+}
+
 // --------------------------------------------------------------------- overlay
 
 // Streaks of air rushing out from the horizon as the car nears top speed, and
-// many more of them on nitrous. A mini turbo brings some out too.
+// many more of them on nitrous. A mini turbo brings some out too. Where it snows the
+// flakes tell the speed, and more of these would look like rain.
 static void drawStreaks(double seconds) {
     static struct { double angle, distance; } streaks[48];
     const View& view = game.view;
     const double boost = game.feel.boost, turbo = game.feel.turbo, rush = std::fmax(boost, turbo), speed = shareOfTopSpeed() * (1 + 0.6 * rush);
-    const double strength = game.calm ? 0 : std::fmax(clamp((speed - 0.62) / 0.38, 0, 1), rush);
+    const double strength = game.calm ? 0 : std::fmax(game.track.snow ? 0 : clamp((speed - 0.62) / 0.38, 0, 1), rush);
     if (strength <= 0) return;
     const double reach = std::hypot(view.width, view.height) / 2;
     const Color color = turbo > boost ? mix(WHITE, turboColor(game.feel.fired), 0.6 * turbo) : mix(WHITE, rgb(0x4CF), 0.7 * boost);
@@ -639,26 +714,40 @@ static void drawMap() {
 
 // ----------------------------------------------------------------------- whole
 
+// Gets the ground and the pictures of what stands on it, with snow on them or without.
+static void dress(bool snow) {
+    static int worn = -1;
+    if (worn == (int)snow) return;
+    if (worn >= 0) {
+        UnloadTexture(sprites);
+        for (const Material& material : groundMaterials) UnloadShader(material.shader);
+    }
+    worn = snow;
+    sprites = LoadTexture(snow ? "art/winter.png" : "art/sprites.png");
+    const char* const PAINTS[GROUNDS] = {STONE_FRAGMENT, TARMAC_FRAGMENT, DIRT_FRAGMENT, TOWN_FRAGMENT, WILD_FRAGMENT, RIVER_FRAGMENT, SEA_FRAGMENT};
+    for (int i = 0; i < GROUNDS; i++) {
+        Material& material = groundMaterials[i];
+        if (!material.maps) material = LoadMaterialDefault();
+        material.shader = LoadShaderFromMemory(GROUND_VERTEX, (std::string(snow ? GROUND_SNOW : GROUND_BARE) + PAINTS[i]).c_str());
+        material.maps[0].texture = paving, material.maps[1].texture = asphalt;
+    }
+    sceneRecolour();
+}
+
 void sceneInit() {
     const auto load = [](const char* path) {
         const Texture2D picture = LoadTexture(path);
         SetTextureWrap(picture, TEXTURE_WRAP_REPEAT);
         return picture;
     };
-    sprites = LoadTexture("art/sprites.png");
     sky = load("art/night.png");
     skyline = load("art/city.png");
     coastline = load("art/coast.png");
+    snowline = load("art/frost.png");
     treeline = load("art/woods.png");
+    paving = load("art/paving.png"), asphalt = load("art/asphalt.png");
     plainMaterial = LoadMaterialDefault();
     plainMaterial.shader = LoadShaderFromMemory(PLAIN_VERTEX, PLAIN_FRAGMENT);
-    const char* const PAINTS[GROUNDS] = {STONE_FRAGMENT, TARMAC_FRAGMENT, DIRT_FRAGMENT, TOWN_FRAGMENT, WILD_FRAGMENT, RIVER_FRAGMENT, SEA_FRAGMENT};
-    const Texture2D paving = load("art/paving.png"), asphalt = load("art/asphalt.png");
-    for (int i = 0; i < GROUNDS; i++) {
-        Material& material = groundMaterials[i] = LoadMaterialDefault();
-        material.shader = LoadShaderFromMemory(GROUND_VERTEX, PAINTS[i]);
-        material.maps[0].texture = paving, material.maps[1].texture = asphalt;
-    }
     spriteShader = LoadShaderFromMemory(SPRITE_VERTEX, SPRITE_FRAGMENT);
     glowShader = LoadShaderFromMemory(nullptr, GLOW_FRAGMENT);
     outlineShader = LoadShaderFromMemory(nullptr, OUTLINE_FRAGMENT);
@@ -682,6 +771,7 @@ int sceneResize(int width, int height) {
 }
 
 void sceneBuild() {
+    dress(game.track.snow);
     world.build(game.track);
     setGround("halfWidth", (float)game.track.halfWidth);
 }
@@ -699,7 +789,7 @@ void sceneRecolour() {
     setWorld("light", theme.light);
     setWorld("left", theme.left);
     setWorld("right", theme.right);
-    setWorld("haze", theme.haze);
+    setWorld("haze", hazeNow());
     setGround("moonlight", mix(theme.moonTint, theme.low, 0.15));
 }
 
@@ -722,6 +812,7 @@ void sceneDraw(double seconds) {
     drawGround();
     drawStanding(carDrop);
     drawGlows();
+    if (game.track.snow) drawSnow();
     drawStreaks(seconds);
     drawMap();
     EndTextureMode();

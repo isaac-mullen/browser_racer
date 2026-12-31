@@ -343,6 +343,7 @@ static bool clearOfPaths(const Track& track, Vec2 p, double train, double river)
 // What stands about on the pavement.
 constexpr const Art* THINGS[] = {&art::CONE, &art::VENDING_RED, &art::BIN, &art::BIKE, &art::HOLO_GEM, &art::CRATES,
                                  &art::BARRIER, &art::STALL, &art::CONE, &art::VENDING_BLUE, &art::BIKE, &art::HOLO_HEART};
+constexpr const Art* LITTER[] = {&art::CONE, &art::RUBBLE[0], &art::BARREL[0], &art::BIN, &art::BARRIER, &art::RUBBLE[1], &art::CRATES, &art::BARREL[0], &art::BIKE, &art::RUBBLE[0]};
 constexpr double PAVEMENT_WIDTH = 7;    // from the kerb to the nearest wall
 
 // Stands a picture on the ground beside the road, unless it is in the way of something.
@@ -365,7 +366,7 @@ static void placeLamps(World& world, const Track& track, const Road& road) {
         next += LAMP_GAP;
         if (!tag::hasLamps(p) || !clearOfRoads(track, p.beside(side * pole), pole - p.edge - 0.3)) continue;
         const float foot = (float)p.height;
-        world.lamps.push_back({at(p.beside(side * middle), foot), at(p.beside(side * (middle - art::LAMP_HEAD)), foot + 7.4f), side});
+        world.lamps.push_back({at(p.beside(side * middle), foot), at(p.beside(side * (middle - art::LAMP_HEAD)), foot + 7.4f), side, tag::isLit(p)});
     }
 }
 
@@ -389,14 +390,14 @@ static void placeRoadside(World& world, const Track& track, const std::vector<Ro
             nextBoard = p.along + (rail > 0 ? 18 : 9);
         }
         if (p.raised()) continue;
-        const bool forest = p.scenery == Scenery::FOREST, open[2] = {p.rail[0] <= 0, p.rail[1] <= 0};
+        const bool forest = p.scenery == Scenery::FOREST, ruins = p.scenery == Scenery::RUINS, open[2] = {p.rail[0] <= 0, p.rail[1] <= 0};
         // Markers in step with the stripes. They stream past and show the edge.
         if (p.along >= nextMarker && (open[0] || open[1])) {
             for (const int side : {-1, 1}) if (open[side > 0]) stand(world, track, p, side * (p.edge + 1.1), art::MARKER, art::MARKER.metres, 0.9);
             nextMarker = (std::floor(p.along / 16) + 1) * 16;
         }
         if (p.wild() || !open[0] || !open[1]) continue;
-        if (p.scenery != Scenery::CITY && p.along >= nextPlanter) {
+        if ((forest || p.scenery == Scenery::PLAZA) && p.along >= nextPlanter) {
             nextPlanter = p.along + (forest ? 26 : 18);
             for (const int side : {-1, 1}) {
                 const Art& art = forest ? art::STONE_LANTERN : art::PLANTER;
@@ -406,10 +407,10 @@ static void placeRoadside(World& world, const Track& track, const std::vector<Ro
         // Small things near the kerb, tall ones against the wall.
         for (const int side : {-1, 1}) {
             const uint32_t n = scramble((uint32_t)p.index * 2 + (side > 0));
-            if (n % 100 >= (forest ? 26 : 16)) continue;
-            const Art& thing = forest ? art::BUSHES[n >> 8 & 1] : *THINGS[(n >> 8) % std::size(THINGS)];
+            if (n % 100 >= (forest || ruins ? 26 : 16)) continue;
+            const Art& thing = forest ? art::BUSHES[n >> 8 & 1] : ruins ? *LITTER[(n >> 8) % std::size(LITTER)] : *THINGS[(n >> 8) % std::size(THINGS)];
             const bool tall = thing.metres > 2;
-            const double out = tall ? PAVEMENT_WIDTH - 1.6 : 2 + (n >> 16) % 30 / 10.0;
+            const double out = tall ? PAVEMENT_WIDTH - 1.6 : std::fmax(2, thing.metres * thing.w / thing.h / 2 + 0.7) + (n >> 16) % 30 / 10.0;
             if (!tall || !blocksView(roads, p.beside(side * (p.edge + out)), 3)) stand(world, track, p, side * (p.edge + out), thing, thing.metres, tall ? 3 : 1.8, n >> 30 & 1);
         }
     }
@@ -434,17 +435,20 @@ static void placeBuildings(World& world, const Track& track, const std::vector<R
                 for (const int side : {-1, 1}) {
                     if (p.wild() || p.scenery == Scenery::FOREST || (row < 2 && (p.scenery == Scenery::PLAZA || isOpen(p, side)))) continue;
                     const Vec2 centre = p.beside(side * (p.edge + ROWS[row].out));
+                    const bool ruins = p.scenery == Scenery::RUINS;
                     bool taken = false;
+                    if (ruins) for (const Prop& prop : world.props) taken |= isFish(prop) && std::hypot(prop.pos.x - centre.x, prop.pos.z - centre.z) < 24;
                     for (const Building& other : world.buildings)
                         taken |= std::hypot(other.centre.x - centre.x, other.centre.z - centre.z) < art::BUILDING_WIDTH * (row < 2 ? 1.18 : 1.7);
                     if (taken || world.land.grassAt(centre) > 0.4) continue;
                     if (!clearOfRoads(track, centre, row < 2 ? ROWS[0].out - 0.5 : 30) || blocksView(roads, centre, art::BUILDING_WIDTH * 0.8)) continue;
                     if (!clearOfPaths(track, centre, 16, RIVER_WIDTH + 22)) continue;
                     const uint32_t n = scramble(++seed);
-                    const art::Front* front = &art::FRONTS[(n >> 16) % std::size(art::FRONTS)];
-                    if (front == last[side > 0]) front = &art::FRONTS[(n >> 16 ^ 1) % std::size(art::FRONTS)];      // not the same as its neighbour
+                    const auto& fronts = ruins ? art::RUINS : art::FRONTS;
+                    const art::Front* front = &fronts[(n >> 16) % std::size(fronts)];
+                    if (front == last[side > 0]) front = &fronts[(n >> 16 ^ 1) % std::size(fronts)];      // not the same as its neighbour
                     last[side > 0] = front;
-                    const int floors = ROWS[row].floors + (n >> 8) % (ROWS[row].more + 1);
+                    const int floors = ROWS[row].floors + (n >> 8) % (ROWS[row].more + 1) + (ruins && row > 1 ? (n >> 20) % 12 : 0);
                     const double foot = world.land.heightAt(centre) + 0.3;
                     double base = foot;
                     for (const double u : {-1, 1})
@@ -452,8 +456,27 @@ static void placeBuildings(World& world, const Track& track, const std::vector<R
                             const double half = art::BUILDING_WIDTH / 2, x = half * u, z = half * v;
                             base = std::fmin(base, world.land.heightAt({centre.x + p.dir.x * x - p.dir.z * z, centre.z + p.dir.z * x + p.dir.x * z}));
                         }
-                    world.buildings.push_back({front, centre, p.dir, side, row, floors * art::FLOOR_HEIGHT, foot, base});
+                    world.buildings.push_back({front, centre, p.dir, side, row, floors * art::FLOOR_HEIGHT, foot, base, ruins});
+                    if (ruins && floors > 24 && n >> 25 & 1) world.beacons.push_back(at(centre, (float)(foot + floors * art::FLOOR_HEIGHT + 5)));
                 }
+}
+
+// What was left behind in the streets of the abandoned city, wherever its houses leave room.
+static void strewWrecks(World& world, const Track& track, const std::vector<Road>& roads) {
+    double next = 0;
+    for (const RoadPoint& p : roads[0]) {
+        if (p.along < next || p.scenery != Scenery::RUINS || p.raised()) continue;
+        const uint32_t n = scramble(80000 + (uint32_t)p.index);
+        const Art& art = (n >> 4) % 7 ? art::WRECKS[(n >> 8) % 3] : art::BUS;
+        const double wide = art.metres * art.w / art.h, right = (n & 1 ? 1 : -1) * (p.edge + wide / 2 + 1 + (n >> 12) % 50 / 10.0);
+        const Vec2 spot = p.beside(right);
+        bool taken = art.metres > 2 && blocksView(roads, spot, wide / 2);
+        for (const Building& b : world.buildings) taken |= std::hypot(b.centre.x - spot.x, b.centre.z - spot.z) < (art::BUILDING_WIDTH + wide) / 2;
+        for (const Prop& prop : world.props) taken |= std::hypot(prop.pos.x - spot.x, prop.pos.z - spot.z) < wide / 2 + 1.5;
+        if (taken) continue;
+        stand(world, track, p, right, art, art.metres, wide / 2 + 0.6, n >> 30 & 1);
+        next = p.along + 28;
+    }
 }
 
 // Woods, and a few trees where the city leaves room for them.
@@ -468,7 +491,7 @@ static void placeTrees(World& world, const Track& track, const std::vector<Road>
             for (const double out : OUT) {
                 const uint32_t n = scramble(++seed);
                 const bool woods = world.land.grassAt(p.beside(side * (p.edge + out))) > 0.5;     // also beside a bridge
-                if (!woods && p.scenery == Scenery::CITY && !isOpen(p, side)) continue;
+                if (!woods && (p.scenery == Scenery::CITY || p.scenery == Scenery::RUINS) && !isOpen(p, side)) continue;
                 if (n % 100 >= (woods ? 78 : out < 12 || out > 45 ? 0 : 22)) continue;
                 const Vec2 spot = p.beside(side * (p.edge + out + (n >> 7) % 50 / 10.0));
                 if ((world.land.grassAt(spot) > 0.5) != woods || !clearOfRoads(track, spot, 6.5)) continue;
@@ -480,7 +503,7 @@ static void placeTrees(World& world, const Track& track, const std::vector<Road>
                 const double metres = art.metres * (0.8 + (n >> 23) % 60 / 100.0);
                 world.props.push_back({&art, at(spot, (float)world.land.heightAt(spot) - 0.2f), metres, (bool)(n >> 30 & 1), {}, world.lamplight(spot)});
             }
-            if (p.scenery == Scenery::FOREST && p.rail[side > 0] <= 0) {
+            if (p.scenery == Scenery::FOREST && p.rail[side > 0] <= 0 && !track.snow) {
                 const uint32_t n = scramble(++seed);
                 const Vec2 spot = p.beside(side * (p.edge + 3 + n % 9));
                 world.fireflies.push_back(at(spot, (float)(p.height + 0.8 + (n >> 8) % 25 / 10.0)));
@@ -489,7 +512,8 @@ static void placeTrees(World& world, const Track& track, const std::vector<Road>
     }
 }
 
-// The deep woods: nothing but trees, dark and close to the road.
+// The deep woods: nothing but trees, dark and close to the road. In the snow more of them are
+// of the kind that has branches down to the ground.
 static void growWoods(World& world, const Track& track, const std::vector<Road>& roads) {
     constexpr double OUT[] = {6, 10, 15, 21, 28, 37, 48, 62, 80, 102};
     uint32_t seed = 20000;
@@ -509,14 +533,15 @@ static void growWoods(World& world, const Track& track, const std::vector<Road>&
                     const double road = distanceToRoad(track, spot, &nearest) - track.halfWidth - KERB_WIDTH;
                     if (road < 4.5 || world.land.grassAt(spot) < 0.5 || inlandOf(track, spot) < 25) continue;
                     const int kind = (n >> 19) % 100;
-                    const Art& art = kind < 86 ? art::TALL_PINES[kind % 3] : art::PINES[kind % 3];
+                    const Art& art = kind < (track.snow ? 45 : 86) ? art::TALL_PINES[kind % 3] : art::PINES[kind % 3];
                     const double metres = art.metres * (0.85 + (n >> 21) % 45 / 100.0);
                     if (out < 60 && blocksView(roads, spot, 0.3 * metres * art.w / art.h)) continue;
-                    world.props.push_back({&art, at(spot, (float)world.floorAt(track, spot, nearest) - 0.2f), metres, (bool)(n >> 30 & 1), {}, {}, 1 - 0.45 * clamp((road - 5) / 22, 0, 1)});
+                    const double foot = track.bridge[nearest] ? world.land.heightAt(spot) : world.floorAt(track, spot, nearest);
+                    world.props.push_back({&art, at(spot, (float)foot - 0.2f), metres, (bool)(n >> 30 & 1), {}, {}, track.bridge[nearest] ? 0.9 : 1 - 0.45 * clamp((road - 5) / 22, 0, 1)});
                 }
                 const uint32_t n = scramble(++seed);
-                if (n % 3 == 0 && !p.raised()) world.fireflies.push_back(at(p.beside(side * (p.edge + 3 + n % 11)), (float)(p.height + 0.8 + (n >> 8) % 30 / 10.0)));
-                if (n % 5 < 4) stand(world, track, p, side * (p.edge + 2.2 + (n >> 13) % 35 / 10.0), art::FERNS[n >> 11 & 1], art::FERNS[0].metres * (0.8 + (n >> 18) % 40 / 100.0), 1.8, n >> 30 & 1);
+                if (n % 3 == 0 && !p.raised() && !track.snow) world.fireflies.push_back(at(p.beside(side * (p.edge + 3 + n % 11)), (float)(p.height + 0.8 + (n >> 8) % 30 / 10.0)));
+                if (n % 5 < 4 && !p.raised()) stand(world, track, p, side * (p.edge + 2.2 + (n >> 13) % 35 / 10.0), art::FERNS[n >> 11 & 1], art::FERNS[0].metres * (0.8 + (n >> 18) % 40 / 100.0), 1.8, n >> 30 & 1);
             }
         }
     }
@@ -544,24 +569,28 @@ static void growMountains(World& world, const Track& track, const Road& road, co
     }
 }
 
-// Fish of light above the squares, boats on the rivers, ships out at sea and a lighthouse
-// on every island.
-static void placeSights(World& world, const Track& track, const std::vector<Road>& roads) {
+// Fish of light above the squares. In the abandoned city a few of them are still there.
+static void floatFish(World& world, const Track& track, const std::vector<Road>& roads) {
     double next = 0;
     int count = 0;
     for (const RoadPoint& p : roads[0]) {
-        if (p.scenery != Scenery::PLAZA || p.rail[0] > 0 || p.along < next) continue;
+        const bool ruins = p.scenery == Scenery::RUINS;
+        if ((p.scenery != Scenery::PLAZA && !ruins) || p.rail[0] > 0 || p.along < next) continue;
         for (const int side : {count % 2 ? 1 : -1, count % 2 ? -1 : 1}) {
             const Vec2 spot = p.beside(side * (p.edge + 27));
             if (!clearOfRoads(track, spot, 20) || blocksView(roads, spot, 12) || !clearOfPaths(track, spot, 14, 0)) continue;
             const Art& art = art::KOI[count++ % 2];
-            world.props.push_back({&art, at(spot, (float)(p.height + 5)), art.metres, side > 0, {}, {}});
-            next = p.along + 110;
+            world.props.push_back({&art, at(spot, (float)(p.height + 5)), art.metres, side > 0, {}, {}, 1, ruins ? FAILING : WORKING});
+            next = p.along + (ruins ? 330 : 110);
             break;
         }
     }
+}
+
+// Boats on the rivers, unless they are frozen, ships out at sea and a lighthouse on every island.
+static void placeSights(World& world, const Track& track, const std::vector<Road>& roads) {
     for (const Path& path : track.paths) {
-        if (path.kind != Path::RIVER) continue;
+        if (path.kind != Path::RIVER || track.snow) continue;
         for (size_t i = 1; i < path.points.size(); i += 2) {
             const auto& [pos, height] = path.points[i];
             if (!clearOfRoads(track, pos, 12) || distanceToRoad(track, pos) > 260) continue;
@@ -574,7 +603,7 @@ static void placeSights(World& world, const Track& track, const std::vector<Road
         for (size_t i = 1; i < path.points.size(); i++) middle.x += path.points[i].pos.x / (path.points.size() - 1), middle.z += path.points[i].pos.z / (path.points.size() - 1);
         world.props.push_back({&art::LIGHTHOUSE, at(middle, (float)world.land.heightAt(middle) - 0.5f), art::LIGHTHOUSE.metres, false, {}, {}});
     }
-    next = 60;
+    double next = 60;
     for (const RoadPoint& p : roads[0]) {
         if (p.along < next || p.tunnel) continue;
         const uint32_t n = scramble(60000 + (uint32_t)p.index);
@@ -587,6 +616,9 @@ static void placeSights(World& world, const Track& track, const std::vector<Road
         next = p.along + 90;
     }
 }
+
+// Whether a sign still shines.
+static Power powerOf(uint32_t n, bool abandoned) { return !abandoned || n % 100 < 5 ? WORKING : n % 100 < 24 ? FAILING : DEAD; }
 
 // Lanterns and walkways across the street, where there is a building on each side to
 // hold them, and rows of torii in the woods. None with a gate or a bridge close by.
@@ -617,9 +649,16 @@ static void hangOverRoad(World& world, const Track& track, const Road& road) {
         const bool bridge = ++count % 3 == 0;
         if (bridge) for (Building* end : ends) end->height = std::fmax(end->height, std::ceil((p.height + 20 - end->foot) / art::FLOOR_HEIGHT) * art::FLOOR_HEIGHT);
         const art::Sign& sign = bridge ? art::BRIDGE : art::LANTERNS;
-        world.hangings.push_back({&sign, p.beside(-p.edge - PAVEMENT_WIDTH), p.beside(p.edge + PAVEMENT_WIDTH), p.height + (bridge ? 13.5 : 8.5), sign.art.metres});
+        world.hangings.push_back({&sign, p.beside(-p.edge - PAVEMENT_WIDTH), p.beside(p.edge + PAVEMENT_WIDTH), p.height + (bridge ? 13.5 : 8.5), sign.art.metres, powerOf(scramble(70000 + (uint32_t)count), ends[0]->abandoned)});
         next = p.along + 110;
     }
+}
+
+// A sign above the road, on a post at each side.
+static void spanRoad(World& world, const RoadPoint& p, const art::Sign& sign) {
+    const double half = std::fmax(p.edge + 2.4, p.rail[1] + 0.6), tall = 2 * half * sign.art.h / sign.art.w;
+    world.hangings.push_back({&sign, p.beside(-half), p.beside(half), p.height + 8, tall});
+    for (const int side : {-1, 1}) world.props.push_back({&art::GANTRY, at(p.beside(side * half), (float)p.height), 8.2 + tall, side > 0, {}, world.lamplight(p.beside(side * half))});
 }
 
 // Tells of a branch before it comes: a sign above the road with both ways on it, and a
@@ -631,10 +670,7 @@ static void announceBranch(World& world, const Track& track, const Road& road, c
     const RoadPoint& p = road[before];
     const Vec2 a = branch[0].centre, b = branch[branch.size() / 2].centre, dir = branch[0].dir;
     const bool left = (b.z - a.z) * dir.x < (b.x - a.x) * dir.z;
-    const art::Sign& sign = way.dirt ? art::SIGN_TRAIL : art::SIGN_TUNNEL;
-    const double half = p.edge + 2.4;
-    world.hangings.push_back({&sign, p.beside(-half), p.beside(half), p.height + 8, 2 * half * sign.art.h / sign.art.w});
-    for (const int side : {-1, 1}) world.props.push_back({&art::GANTRY, at(p.beside(side * half), (float)p.height), 8.2 + 2 * half * sign.art.h / sign.art.w, side > 0, {}, world.lamplight(p.beside(side * half))});
+    spanRoad(world, p, way.dirt ? art::SIGN_TRAIL : art::SIGN_TUNNEL);
     // The first spot between the two roads with room for it.
     for (const RoadPoint& q : branch) {
         const double right = (left ? 1 : -1) * (q.edge + 2.2);
@@ -699,12 +735,12 @@ static void hangOnBuildings(World& world) {
             const double bottom = 6.4 + (n >> (16 + k * 4)) % 12 / 4.0, wide = sign.art.metres * sign.art.w / sign.art.h;
             if ((n >> k) % 4 == 0 || bottom + sign.art.metres > b.height + 3) continue;
             const double along = k ? 4.5 : -4.5, wall = -b.side * art::BUILDING_WIDTH / 2, tip = wall - b.side * wide;
-            world.hangings.push_back({&sign, spot(along, std::fmin(wall, tip)), spot(along, std::fmax(wall, tip)), b.foot + bottom, sign.art.metres});
+            world.hangings.push_back({&sign, spot(along, std::fmin(wall, tip)), spot(along, std::fmax(wall, tip)), b.foot + bottom, sign.art.metres, powerOf(n >> (9 + k * 7), b.abandoned)});
         }
         if (b.height > 15 || (lastScreen && std::hypot(b.centre.x - lastScreen->centre.x, b.centre.z - lastScreen->centre.z) < 70)) continue;
         const art::Sign& screen = art::SCREENS[(n >> 24) % std::size(art::SCREENS)];
         const double half = screen.art.metres * screen.art.w / screen.art.h / 2;
-        world.hangings.push_back({&screen, spot(0, -half), spot(0, half), b.foot + b.height, screen.art.metres});
+        world.hangings.push_back({&screen, spot(0, -half), spot(0, half), b.foot + b.height, screen.art.metres, powerOf(n >> 12, b.abandoned)});
         lastScreen = &b;
     }
 }
@@ -712,6 +748,7 @@ static void hangOnBuildings(World& world) {
 Lamplight World::lamplight(Vec2 p) const {
     Lamplight total;
     for (const Lamp& lamp : lamps) {
+        if (!lamp.lit) continue;
         const double near = 1 - std::hypot(p.x - lamp.head.x, p.z - lamp.head.z) / 14;
         if (near > 0) (lamp.side < 0 ? total.left : total.right) += near;
     }
@@ -745,7 +782,7 @@ void World::build(const Track& track) {
     const std::vector<Road> roads = roadsOf(track);
     const Road& main = roads[0];
     const double gate = track.gates.back().halfWidth;
-    props.clear(), buildings.clear(), hangings.clear(), lamps.clear(), trains.clear(), fireflies.clear(), tunnelLamps.clear();
+    props.clear(), buildings.clear(), hangings.clear(), lamps.clear(), trains.clear(), fireflies.clear(), tunnelLamps.clear(), beacons.clear();
     land.build(track, roads);
     for (const Path& path : track.paths) {
         if (path.kind != Path::TRAIN) continue;
@@ -782,8 +819,12 @@ void World::build(const Track& track) {
 
     for (const Road& road : roads) placeLamps(*this, track, road);
     for (size_t i = 1; i < roads.size(); i++) announceBranch(*this, track, main, roads[i]);
+    for (size_t i = 1; i < main.size(); i++)
+        if (main[i].scenery == Scenery::RUINS && main[i - 1].scenery != Scenery::RUINS) spanRoad(*this, main[i], art::SIGN_CLOSED);
     for (const Road& road : roads) placeRoadside(*this, track, roads, road);
+    floatFish(*this, track, roads);
     placeBuildings(*this, track, roads);
+    strewWrecks(*this, track, roads);
     placeTrees(*this, track, roads);
     growWoods(*this, track, roads);
     growMountains(*this, track, main, ledges);

@@ -118,8 +118,8 @@ What it cannot do:
 ## Tracks
 
 Each file in `tracks/` is one track, and the date goes through them in alphabetical
-order: with two, they take turns. The files in `test/tracks/` are only for practice on
-your own computer.
+order: with three, each comes up every third day. The files in `test/tracks/` are only for
+practice on your own computer.
 
 ```
 # Lines like this are comments.
@@ -150,10 +150,14 @@ either of them sideways.
 
 These lines count from the next point on:
 
-- `scenery` says what lies along the road: `city`, `forest` or `plaza` in town, and
-  `mountain` or `woods` outside it.
+- `scenery` says what lies along the road: `city`, `forest` or `plaza` in town, `ruins` in
+  a town that has been abandoned, and `mountain` or `woods` outside it.
 - `rails` puts up guard rails: `left`, `right`, `both` or `none`. A number after that is
   how many metres from the kerb they stand, as in `rails both 4`.
+
+A line that says `snow` puts snow everywhere but on the road, freezes the rivers and lets it
+snow through the whole race. The pictures for that are in `art/winter.png`, which has the
+same layout as `art/sprites.png`.
 
 Lines with `train`, `river` or `sea` draw a train line, a river or a shore from point to
 point: x, z, and the height of the rails or the water. The sea is to the right of its
@@ -185,9 +189,9 @@ road touch without a bridge or a tunnel and 8.5 metres of height between them, o
 driving straight across country would be quicker than the road.
 
 Every track plays the arcade beat from `web/music.js`, unless the list in
-`web/music-worker.js` gives it a song of its own. Shoreline has one, `web/music-coast.js`.
-Its notes, drums and the loudness of each part are at the top of that file. Changed music
-does not touch the board.
+`web/music-worker.js` gives it a song of its own: `web/music-coast.js` for Shoreline and
+`web/music-frost.js` for Frostline. The notes, drums and the loudness of each part are at the
+top of each file. Changed music does not touch the board.
 
 A new or changed track, and changed physics, start an empty board. So does a new file in
 `tracks/` if it changes which track is up today. The best moment to publish one is right

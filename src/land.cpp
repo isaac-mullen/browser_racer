@@ -106,8 +106,8 @@ void Land::build(const Track& track, const std::vector<Road>& roads) {
         for (size_t i = 1; i + 1 < road.size(); i++) {
             const RoadPoint& p = road[i];
             if (!p.tunnel) continue;
-            if (!road[i - 1].tunnel) mouths.push_back({p.centre, p.dir, p.edge});
-            if (!road[i + 1].tunnel) mouths.push_back({p.centre, {-p.dir.x, -p.dir.z}, p.edge});
+            if (!road[i - 1].tunnel) mouths.push_back({p.centre, p.dir, p.edge, p.index});
+            if (!road[i + 1].tunnel) mouths.push_back({p.centre, {-p.dir.x, -p.dir.z}, p.edge, p.index});
         }
     seaLevel = -1000;
     for (const Path& path : track.paths) if (path.kind == Path::SEA) seaLevel = path.points[0].height;
@@ -179,6 +179,12 @@ void Land::build(const Track& track, const std::vector<Road>& roads) {
             // wild it does not fall away from under one either, and covers every tunnel.
             if (spot.away < edge + PAVEMENT_FLAT + 1.5 * CELL + 7 + 30 * (wild > 0.5)) {
                 double least = -1e9, most = 1e9;
+                // A road that runs into a tunnel does not hold down what is above that.
+                const auto goesUnder = [&](const RoadPoint& mark) {
+                    for (const Mouth& mouth : mouths)
+                        if (std::abs(mark.index - mouth.index) < 14 && (p.x - mouth.pos.x) * mouth.into.x + (p.z - mouth.pos.z) * mouth.into.z > 3) return true;
+                    return false;
+                };
                 for (const RoadPoint& mark : dense) {
                     const double x = p.x - mark.centre.x, z = p.z - mark.centre.z;
                     if (x * x + z * z > 80 * 80) continue;
@@ -189,7 +195,7 @@ void Land::build(const Track& track, const std::vector<Road>& roads) {
                         if (out < 42) least = std::fmax(least, level + TUNNEL_COVER - 6 - 1.1 * std::fmax(0, out - 14));
                         continue;
                     }
-                    if (out < PAVEMENT_FLAT + 1.5 * CELL) most = std::fmin(most, level - (mark.bridge ? 1.4 : 0.5));
+                    if (out < PAVEMENT_FLAT + 1.5 * CELL && !goesUnder(mark)) most = std::fmin(most, level - (mark.bridge ? 1.4 : 0.5));
                     if (mark.wild() && !mark.bridge && out < 40) least = std::fmax(least, level - 0.5 - 1.7 * std::fmax(0, out - 3));
                 }
                 height = std::fmin(std::fmax(height, least), most);
