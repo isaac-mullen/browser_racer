@@ -49,11 +49,13 @@ mkdirSync('dist/github-pages');
 cpSync(`dist/${version}`, `dist/github-pages/${version}`, { recursive: true });
 writeFileSync('dist/github-pages/.nojekyll', '');       // GitHub should leave the files as they are
 cpSync('promo/preview.png', 'dist/github-pages/preview.png');
+// Some apps keep a picture for as long as its address stays the same, so a new one gets a new address.
+const preview = `preview.png?${createHash('sha256').update(readFileSync('promo/preview.png')).digest('hex').slice(0, 10)}`;
 writeFileSync('dist/github-pages/index.html', page({
   // What a chat shows when someone shares the link.
   head: Object.entries({
     'og:title': tag('<title>', '<'), 'og:description': tag('name="description" content="', '"'),
-    'og:type': 'website', 'og:url': homepage, 'og:image': `${homepage}preview.png`, 'twitter:card': 'summary_large_image',
+    'og:type': 'website', 'og:url': homepage, 'og:image': homepage + preview, 'twitter:card': 'summary_large_image',
   }).map(([name, content]) => `  <meta property="${name}" content="${content}">\n`).join(''),
 }));
 
