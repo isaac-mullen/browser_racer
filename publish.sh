@@ -61,10 +61,14 @@ if [ -t 0 ]; then
 fi
 "$butler" push --if-changed --userversion "$version" dist "$target"
 
-# The game runs in a frame, whose address is on its page and changes with every upload.
+# The game runs in a frame, whose address is on its page and changes with every upload. After
+# an upload that is missing until the first visitor's browser asks for it, so this does.
 shown() {
-  local frame
-  frame=$(curl -fsS -m 20 "$page" | grep -oE 'https://html[a-z-]*\.itch\.zone/html/[^"&]+' | head -1) || return
+  local html load frame
+  html=$(curl -fsS -m 20 "$page")
+  load=$(grep -oE '"load_url":"[^"]+' <<<"$html" | cut -d'"' -f4 | tr -d '\\') || true
+  [[ $load != "$page"/* ]] || curl -fsS -m 20 "$load" >/dev/null
+  frame=$(grep -oE 'https://html[a-z-]*\.itch\.zone/html/[^"&]+' <<<"$html" | head -1) || return
   curl -fsS -m 20 "$frame" | grep -q "$version/main.js"
 }
 echo 'Waiting until players get it.'
