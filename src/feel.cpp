@@ -19,6 +19,13 @@ void Glide::follow(double goal, double haste, double seconds) {
     speed = (speed - haste * pull * seconds) * left;
 }
 
+void Stance::update(int side, double turning, double steer, double speed, double seconds) {
+    this->steer = steer, this->speed = speed;
+    hang.follow(side * HANG_OUT * (0.4 + 0.6 * std::fmax(turning * side, 0)), 11, seconds);
+    // Any faster, and the spokes would seem to turn backwards.
+    roll = std::fmod(roll + std::fmin(speed / WHEEL_RADIUS, 20) * seconds, 2 * PI);
+}
+
 void Feel::reset() {
     const double now = clock;
     *this = {};
@@ -36,7 +43,9 @@ void Feel::update(double seconds) {
     const double speed = speedOf(game.run.car), share = shareOfTopSpeed();
     clock += seconds;
     slowing = (game.input & BRAKE) || (speed > 1 && !(game.input & THROTTLE) && !game.run.car.boosting);
-    poseCar(seconds);
+    const Car& car = game.run.car;
+    stance.update(car.side ? car.side : car.slideFor, car.turning, game.car.steer, speedOf(game.car), seconds);
+    game.frame = frameOf(placeOnGround(game.car.pos, game.run.nearest), game.car.heading + stance.hang.at);
 
     int now = gear;
     while (now < GEARS && share > GEAR_TOPS[now - 1]) now++;
@@ -86,18 +95,6 @@ void Feel::lookAround(double seconds) {
     clear = snap ? far : far + (clear - far) * std::exp(-0.7 * seconds);
     woods = snap ? deep : woods + (deep - woods) * (1 - std::exp(-1.1 * seconds));
     under += (game.track.tunnel[here] - under) * (1 - std::exp(-9 * seconds));
-}
-
-// A drift looks wilder than it drives: the car is drawn further round than it is, and
-// more so in a harder turn, but still a little when it is steered against. The physics
-// know nothing of this.
-void Feel::poseCar(double seconds) {
-    const Car& car = game.run.car;
-    const int way = car.side ? car.side : car.slideFor;
-    hang.follow(way * HANG_OUT * (0.4 + 0.6 * std::fmax(car.turning * way, 0)), 11, seconds);
-    game.frame = frameOf(placeOnGround(game.car.pos, game.run.nearest), game.car.heading + hang.at);
-    // Any faster, and the spokes would seem to turn backwards.
-    roll = std::fmod(roll + std::fmin(speedOf(game.car) / WHEEL_RADIUS, 20) * seconds, 2 * PI);
 }
 
 // Tyre smoke when launching, drifting or leaving the road.

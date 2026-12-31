@@ -146,6 +146,13 @@ export function openBoards(leaderboard, tracks, onBest) {
 
   return {
     best: (track) => bests.get(track),
+    // The time of the ghost on a track: 0 if there is none, and nothing until the leaderboard
+    // has answered.
+    ghostTime(track) {
+      const { mark, ghost, rows } = known?.[track.name] ?? {};
+      return mark && (ghost && mark === track.mark ? rows[0].timeMs : 0);
+    },
+    ghostRun: (track) => ask('ghost', { track: track.name }),       // { timeMs, recording }
     refresh: syncSoon,
     show(wanted, wantedSize) {
       if (track === wanted && size === wantedSize) return;

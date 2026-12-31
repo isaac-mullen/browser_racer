@@ -2,16 +2,23 @@
 #include <cmath>
 #include <emscripten.h>
 
+#include "recording.h"
 #include "sim.h"
 
 #define EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
 
 constexpr int MAX_RUN_TICKS = 300 * TICKS_PER_SECOND;   // five minutes, with the countdown
+constexpr int ROLL_OUT = 3 * TICKS_PER_SECOND;          // past the finish, until any car has come to a stop
 
 static Track track;
 static Tuning tuning;
 static Run run;
 static uint8_t inputs[MAX_RUN_TICKS];
+static struct {
+    uint32_t format = RECORDING_FORMAT;
+    Pose poses[(MAX_RUN_TICKS + ROLL_OUT) / POSE_TICKS + 1];
+} recording;
+static int poses;
 
 // Returns what is wrong with the track, or null.
 EXPORT const char* sim_load(const char* text) {
@@ -27,12 +34,23 @@ EXPORT uint8_t* sim_inputs() { return inputs; }
 EXPORT int sim_replay(int count) {
     if (count < 1 || count > MAX_RUN_TICKS) return -1;
     run.reset(track);
+    poses = 0;
+    const auto drive = [](Run& run, int tick, uint8_t input) {
+        if (tick % POSE_TICKS == 0) recording.poses[poses++] = poseOf(run);
+        run.step(track, tuning, input);
+    };
     for (int i = 0; i < count; i++) {
         if (run.finished) return -1;
-        run.step(track, tuning, inputs[i]);
+        drive(run, i, inputs[i]);
     }
-    return run.finished ? run.timeMs : -1;
+    if (!run.finished) return -1;
+    Run after = run;
+    for (int i = 0; i < ROLL_OUT; i++) drive(after, count + i, BRAKE);
+    return run.timeMs;
 }
+// That run as a recording, see recording.h.
+EXPORT const uint8_t* sim_recording() { return (const uint8_t*)&recording; }
+EXPORT int sim_recording_bytes() { return (int)(offsetof(decltype(recording), poses) + poses * sizeof(Pose)); }
 
 // Step by step, for the tests.
 EXPORT void sim_reset() { run.reset(track); }

@@ -21,7 +21,7 @@ sim() {
     -sEXPORTED_RUNTIME_METHODS=cwrap,HEAPU8 -o build/sim.mjs
 }
 game() {
-  "$EMXX" "${FLAGS[@]}" -isystem third_party/raylib/include src/{game,feel,scene,world,land,rock,theme,car_model}.cpp build/sim.o \
+  "$EMXX" "${FLAGS[@]}" -isystem third_party/raylib/include src/{game,feel,ghost,scene,world,land,rock,theme,car_model}.cpp build/sim.o \
     third_party/raylib/lib/libraylib.web.a "${MODULE[@]}" -sENVIRONMENT=web -sUSE_GLFW=3 --embed-file art \
     -sEXPORTED_RUNTIME_METHODS=cwrap,HEAPU8 -o web/game.js
 }

@@ -21,8 +21,8 @@ static World world;
 static CarModel carModel;
 static Texture2D sprites, sky, skyline, coastline, snowline, treeline, paving, asphalt;
 static Material groundMaterials[GROUNDS], plainMaterial;
-static Shader spriteShader, glowShader, outlineShader, screenShader;
-static RenderTexture2D screen, carPicture;
+static Shader spriteShader, glowShader, outlineShader, ghostShader, screenShader;
+static RenderTexture2D screen, carPicture, ghostPicture;
 static int pixelSize = 1;               // real pixels to one game pixel
 
 constexpr Color BOOST = rgb(0x26F);     // the glow of burning nitrous
@@ -65,57 +65,127 @@ static void drawPlain(const Mesh& mesh, Matrix transform, Color tint = WHITE) {
     DrawMesh(mesh, plainMaterial, transform);
 }
 
-// ------------------------------------------------------------------------- car
+// ------------------------------------------------------------------------ cars
 
-// The car is drawn on its own from one of 72 angles, a few leans and a few
-// sizes, always centred the same way. Its pixels hold still between those
-// steps, which makes it look like a sprite and not a tiny 3D model.
-// Returns how far to move the picture down to put its tyres on the ground.
-static int drawCarPicture() {
-    const Car& car = game.car;
-    const View& view = game.view;
-    // Size and angle only change once they are clearly past the next step, so a
-    // value resting between two steps cannot flicker.
-    const auto settle = [](double& kept, double value, double size) {
-        if (std::fabs(value - kept) > size * 0.7) kept = std::round(value / size) * size;
-        return kept;
-    };
-    static double keptScale, keptAngle, keptTilt;
-    constexpr double TURN = 2 * PI / 72;
+// A car is drawn on its own from one of 72 angles, a few leans and a few sizes, always
+// centred the same way. Its pixels hold still between those steps, which makes it look
+// like a sprite and not a tiny 3D model.
+constexpr double TURN = 2 * PI / 72;
+
+// Size and angle only change once they are clearly past the next step, so a value resting
+// between two steps cannot flicker.
+static double settle(double& kept, double value, double size) {
+    if (std::fabs(value - kept) > size * 0.7) kept = std::round(value / size) * size;
+    return kept;
+}
+
+// How far something leans towards one of the camera's ways, in radians.
+static double leaning(Vector3 up, Vector3 way) { return std::asin(clamp(Vector3DotProduct(up, way), -1, 1)); }
+
+// The car is turned by `turn`, and seen from `from` with nothing nearer or further than those.
+static void drawCar(const RenderTexture2D& picture, const View& from, double nearest, double furthest, Matrix turn, const Stance& stance, double push, bool slowing, Color light) {
     const auto step = [](double value, double size) { return std::round(value / size) * size; };
-    const double depth = view.depth(game.frame.pos), scale = std::exp(settle(keptScale, std::log(view.focal / depth), 0.03));
-
-    View from = view;
-    from.eye = {{(float)-CAMERA_BACK, (float)CAMERA_HEIGHT, 0}};
-    from.focal = scale * CAMERA_BACK;
-
-    const double angle = settle(keptAngle, car.heading + game.feel.hang.at - game.feel.heading, TURN), closer = -AXLE_REAR * std::fabs(std::cos(angle));
-    const double tilt = settle(keptTilt, wrapAngle(std::asin(clamp(Vector3DotProduct(game.frame.up, view.eye.forward), -1, 1)) * -1), TURN / 2);
-    const Matrix turn = MatrixMultiply(MatrixRotateY((float)-angle), MatrixRotateZ((float)tilt));
     // A drift has poses of its own: the body rolls out of the turn, and the front wheels
     // point where the car is going instead of where it faces.
-    const double wild = game.feel.hang.at / HANG_OUT, front = car.steer * 0.42 * (1 - std::fabs(wild)) - 0.55 * wild;
-    const double lean = -step(car.steer * std::fmin(speedOf(car) / 25, 1) + 0.8 * wild, 0.5) * 0.05, squat = step(game.feel.push, 0.34) * 0.035;
+    const double wild = stance.hang.at / HANG_OUT, front = stance.steer * 0.42 * (1 - std::fabs(wild)) - 0.55 * wild;
+    const double lean = -step(stance.steer * std::fmin(stance.speed / 25, 1) + 0.8 * wild, 0.5) * 0.05, squat = step(push, 0.34) * 0.035;
     const Matrix body = MatrixMultiply(MatrixMultiply(MatrixRotateX((float)lean), MatrixRotateZ((float)squat)), turn);
-    // Even in the dark, the player must be able to see their own car.
-    const Lamplight lamps = world.lamplight(car.pos);
-    const Color night = add(add(mix(game.theme->light, WHITE, 0.3), game.theme->left, 0.5 * lamps.left), game.theme->right, 0.5 * lamps.right);
-    const Color light = mix(night, game.track.snow ? rgb(0xADF) : rgb(0xFC8), 0.8 * game.feel.under);
-
-    BeginTextureMode(carPicture);
+    BeginTextureMode(picture);
     ClearBackground(BLANK);
-    from.begin3D(1, 60);
+    from.begin3D(nearest, furthest);
     drawPlain(carModel.shadow, turn);
     drawPlain(carModel.body, body, light);
-    drawPlain(game.feel.slowing ? carModel.brakeLights : carModel.tailLights, body);
+    drawPlain(slowing ? carModel.brakeLights : carModel.tailLights, body);
     for (const float x : {AXLE_REAR, AXLE_FRONT})
         for (const float z : {-WHEEL_SIDE, WHEEL_SIDE}) {
-            const Matrix roll = MatrixRotateZ((float)-step(game.feel.roll, PI / 15)), steer = MatrixRotateY(x > 0 ? (float)-step(front, 0.1) : 0);
+            const Matrix roll = MatrixRotateZ((float)-step(stance.roll, PI / 15)), steer = MatrixRotateY(x > 0 ? (float)-step(front, 0.1) : 0);
             drawPlain(carModel.wheel, MatrixMultiply(MatrixMultiply(MatrixMultiply(roll, steer), MatrixTranslate(x, WHEEL_RADIUS, z)), turn), light);
         }
     EndMode3D();
     EndTextureMode();
+}
+
+// The player's. Returns how far to move the picture down to put its tyres on the ground.
+static int drawCarPicture() {
+    const Car& car = game.car;
+    const View& view = game.view;
+    static double keptScale, keptAngle, keptTilt;
+    const double depth = view.depth(game.frame.pos), scale = std::exp(settle(keptScale, std::log(view.focal / depth), 0.03));
+    View from = view;
+    from.eye = {{(float)-CAMERA_BACK, (float)CAMERA_HEIGHT, 0}};
+    from.focal = scale * CAMERA_BACK;
+    const double angle = settle(keptAngle, car.heading + game.feel.stance.hang.at - game.feel.heading, TURN), closer = -AXLE_REAR * std::fabs(std::cos(angle));
+    const double tilt = settle(keptTilt, -leaning(game.frame.up, view.eye.forward), TURN / 2);
+    // Even in the dark, the player must be able to see their own car.
+    const Lamplight lamps = world.lamplight(car.pos);
+    const Color night = add(add(mix(game.theme->light, WHITE, 0.3), game.theme->left, 0.5 * lamps.left), game.theme->right, 0.5 * lamps.right);
+    const Color light = mix(night, game.track.snow ? rgb(0xADF) : rgb(0xFC8), 0.8 * game.feel.under);
+    drawCar(carPicture, from, 1, 60, MatrixMultiply(MatrixRotateY((float)-angle), MatrixRotateZ((float)tilt)), game.feel.stance, game.feel.push, game.feel.slowing, light);
     return (int)std::lround(view.roadRow(depth - closer)) - (int)std::lround(from.roadRow(CAMERA_BACK - closer));
+}
+
+// What there is to see of the ghost.
+static struct {
+    double strength;            // from 0, which is nothing at all, to 1
+    double depth;               // of its nearest end
+    Rectangle part;             // of its picture, with all of the car in it
+    int right, down;            // how far that has to move on the screen
+} ghostly;
+
+// The ghost can be anywhere, and one sees less of its roof from further away. So its picture
+// is taken from where the camera is, in steps as well.
+static void drawGhostPicture() {
+    constexpr double REACH = 2.6;       // metres from its middle to the furthest corner
+    const Ghost& ghost = game.ghost;
+    const View& view = game.view;
+    const Vector3 way = Vector3Subtract(ghost.frame.pos, view.eye.pos);
+    const double depth = Vector3DotProduct(way, view.eye.forward), aside = Vector3DotProduct(way, view.eye.right), below = -Vector3DotProduct(way, view.eye.up);
+    // It fades away inside the player's car, where it is at the start, and before it falls so
+    // far back that it would fill the screen.
+    const double apart = Vector3Distance(ghost.frame.pos, game.frame.pos), ahead = depth - view.depth(game.frame.pos);
+    ghostly.strength = ghost.poses.empty() ? 0 : clamp(apart / 1.5 - 0.4, 0, 1) * clamp(ahead / 4 + 1.5, 0, 1) * std::exp(-std::pow(depth / game.feel.clear, 2));
+    if (ghostly.strength < 0.03) return void (ghostly.strength = 0);
+
+    static double keptScale, keptAngle, keptBelow, keptTilt, keptRoll;
+    const double back = view.focal / std::exp(settle(keptScale, std::log(view.focal / depth), 0.03)), up = back * std::tan(settle(keptBelow, std::atan2(below, depth), TURN / 2));
+    View from = view;
+    from.eye = {{(float)-back, (float)up, 0}};
+    const double middle = view.width / 2.0, row = from.row({0, 0, 0}), size = REACH * view.focal / (back - REACH);
+    const double left = std::floor(clamp(middle - size, 0, view.width)), top = std::floor(clamp(row - size, 0, view.height));
+    ghostly.part = {(float)left, (float)top, (float)(std::ceil(clamp(middle + size, 0, view.width)) - left), (float)(std::ceil(clamp(row + size, 0, view.height)) - top)};
+    ghostly.right = (int)std::lround(view.column(ghost.frame.pos) - middle);
+    ghostly.down = (int)std::lround(view.row(ghost.frame.pos)) - (int)std::lround(row);
+    ghostly.depth = depth - REACH;
+    if (std::fabs(ghostly.right) > middle + size || top + ghostly.down > view.height || top + ghostly.part.height + ghostly.down < 0) return void (ghostly.strength = 0);
+
+    const double angle = settle(keptAngle, ghost.heading + ghost.stance.hang.at - game.feel.heading - std::atan2(aside, depth), TURN);
+    const double tilt = settle(keptTilt, -leaning(ghost.frame.up, view.eye.forward), TURN / 2), roll = settle(keptRoll, leaning(ghost.frame.up, view.eye.right), TURN / 2);
+    const Matrix turn = MatrixMultiply(MatrixMultiply(MatrixRotateY((float)-angle), MatrixRotateZ((float)tilt)), MatrixRotateX((float)roll));
+    drawCar(ghostPicture, from, std::fmax(back - 2 * REACH, 0.5), back + 2 * REACH, turn, ghost.stance, 0, false, WHITE);
+}
+
+// Whatever stands in front of the ghost hides it, but it hides nothing itself.
+static void drawGhost() {
+    if (ghostly.strength == 0) return;
+    const View& view = game.view;
+    const Rectangle& part = ghostly.part;
+    view.begin3D();
+    rlDisableDepthMask();
+    BeginShaderMode(ghostShader);
+    rlSetTexture(ghostPicture.texture.id);
+    rlBegin(RL_QUADS);
+    rlColor4ub(255, 255, 255, (unsigned char)(255 * ghostly.strength));
+    for (const auto& [u, v] : {std::pair{0, 0}, {0, 1}, {1, 1}, {1, 0}}) {
+        const double x = part.x + u * part.width, y = part.y + v * part.height;
+        const Vector3 p = view.at(x + ghostly.right, y + ghostly.down, ghostly.depth);
+        rlTexCoord2f((float)(x / view.width), (float)(1 - y / view.height));
+        rlVertex3f(p.x, p.y, p.z);
+    }
+    rlEnd();
+    rlSetTexture(0);
+    EndShaderMode();
+    rlEnableDepthMask();
+    EndMode3D();
 }
 
 // -------------------------------------------------------------- sky and ground
@@ -486,6 +556,7 @@ static void drawStanding(int carDrop) {
     const double carDepth = game.view.depth(game.frame.pos);
     const auto nearer = std::find_if(items.begin(), items.end(), [&](const Item& item) { return item.depth < carDepth; });
     withSprites(spriteShader, [&] { std::for_each(items.begin(), nearer, drawItem); });
+    drawGhost();        // never in front of the player's car
     BeginShaderMode(outlineShader);
     DrawTextureRec(carPicture.texture, {0, 0, (float)game.view.width, (float)-game.view.height}, {std::round((float)game.view.column(game.frame.pos)) - game.view.width / 2, (float)carDrop}, WHITE);
     EndShaderMode();
@@ -709,6 +780,7 @@ static void drawMap() {
         DrawRectangle(x, y, size, size, color);
     };
     dot(game.track.gates.back().centre, 3, rgb(0xFC2));
+    if (!game.ghost.poses.empty()) dot({game.ghost.frame.pos.x, game.ghost.frame.pos.z}, 3, rgb(0xBBC));
     dot(game.car.pos, 4, rgb(0xF34));
 }
 
@@ -751,6 +823,7 @@ void sceneInit() {
     spriteShader = LoadShaderFromMemory(SPRITE_VERTEX, SPRITE_FRAGMENT);
     glowShader = LoadShaderFromMemory(nullptr, GLOW_FRAGMENT);
     outlineShader = LoadShaderFromMemory(nullptr, OUTLINE_FRAGMENT);
+    ghostShader = LoadShaderFromMemory(nullptr, GHOST_FRAGMENT);
     screenShader = LoadShaderFromMemory(nullptr, SCREEN_FRAGMENT);
     carModel.build();
 }
@@ -762,11 +835,12 @@ int sceneResize(int width, int height) {
     view.width = (width + pixelSize - 1) / pixelSize;
     view.width += view.width & 1;       // even, so the car sits dead centre
     view.height = (height + pixelSize - 1) / pixelSize;
-    if (screen.id) UnloadRenderTexture(screen), UnloadRenderTexture(carPicture);
-    screen = LoadRenderTexture(view.width, view.height);
-    carPicture = LoadRenderTexture(view.width, view.height);
+    for (RenderTexture2D* const texture : {&screen, &carPicture, &ghostPicture}) {
+        if (texture->id) UnloadRenderTexture(*texture);
+        *texture = LoadRenderTexture(view.width, view.height);
+    }
     SetTextureWrap(screen.texture, TEXTURE_WRAP_CLAMP);     // repeats the edge when the picture shakes
-    for (const Shader& shader : {outlineShader, screenShader}) set(shader, "size", Vector2{(float)view.width, (float)view.height});
+    for (const Shader& shader : {outlineShader, ghostShader, screenShader}) set(shader, "size", Vector2{(float)view.width, (float)view.height});
     return pixelSize;
 }
 
@@ -805,6 +879,7 @@ void sceneDraw(double seconds) {
     setGround("clock", (float)std::fmod(game.feel.clock, 1000));
 
     const int carDrop = drawCarPicture();
+    drawGhostPicture();
     findItems();
     BeginTextureMode(screen);
     ClearBackground(game.theme->low);

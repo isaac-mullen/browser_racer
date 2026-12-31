@@ -3,6 +3,7 @@
 #include "game.h"
 
 #include <emscripten.h>
+#include <utility>
 
 #include "maths.h"
 #include "raylib.h"
@@ -39,17 +40,26 @@ EXPORT void game_show_map(int on) { game.showMap = on; }
 
 EXPORT void game_restart() {
     game.run.reset(game.track);
-    game.input = 0;
+    game.input = game.age = 0;
     game.feel.reset();
+    game.ghost.stance = {};
 }
 
 // Returns what is wrong with the track, or null.
 EXPORT const char* game_load(const char* text) {
     if (const char* error = game.track.load(text)) return error;
+    game.ghost = {};
     sceneBuild();
     game_restart();
     return nullptr;
 }
+
+// The run to race against on this track, as the leaderboard recorded it: see recording.h.
+// Write it to where the first of these says, and the second returns whether it can be shown.
+// Without any bytes there is no ghost.
+static std::vector<uint8_t> recording;
+EXPORT uint8_t* game_ghost_room(int bytes) { return recording.resize(bytes), recording.data(); }
+EXPORT int game_ghost() { return game.ghost.load(std::exchange(recording, {})); }
 
 EXPORT int game_theme_count() { return (int)THEMES.size(); }
 EXPORT const char* game_theme_name(int i) { return THEMES[i].name; }
@@ -61,6 +71,7 @@ EXPORT void game_theme(int i) {
 }
 
 EXPORT void game_tick(int input) {
+    game.age++;
     game.run.step(game.track, game.tuning, (uint8_t)input);
     game.input = game.run.finished ? BRAKE : (uint8_t)input;
 }
@@ -70,6 +81,7 @@ EXPORT void game_tick(int input) {
 EXPORT void game_draw(double between, double seconds) {
     game.car = blend(game.run.prev, game.run.car, between);
     game.feel.update(seconds);
+    game.ghost.update(std::fmax(game.age - 1 + between, 0), seconds);
     sceneDraw(seconds);
 }
 

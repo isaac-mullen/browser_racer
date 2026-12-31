@@ -1,11 +1,13 @@
 # Browser Racer
 
 A small time trial for the browser. Pick a track, race against the clock, and your best
-time goes on that track's leaderboard, where it stays.
+time goes on that track's leaderboard, where it stays. Whoever is first on a track can be
+raced as a ghost.
 
 The arrow keys or WASD drive, Space drifts, the left Shift key is nitrous and R starts
-over. Backspace leads back to the menu, where ← and → choose a track and Space begins the
-countdown. Letting go of the gas is enough to slow down; ↓ or S brakes harder and reverses.
+over. Backspace leads back to the menu, where ← and → choose a track, G turns the ghost on
+or off and Space begins the countdown. Letting go of the gas is enough to slow down; ↓ or S
+brakes harder and reverses.
 
 ## Run it on your computer
 
@@ -99,10 +101,15 @@ within a minute of any change you make there.
 - **Start one board over**, for example after changing its track so much that the old times
   are no longer fair: `DELETE FROM scores WHERE track = 'skyline'`
 
-On your own computer, the same table is in the file `data/scores.db`.
+A second table, `ghosts`, holds one run for each track, that of whoever is first. It looks
+after itself: a new first place takes over the row, and no other run is ever kept. If you
+delete the time of whoever is first, their ghost goes too. That track then has none until
+someone beats all the times that are left, or sets the first one.
 
-The table belongs to the names in `wrangler.jsonc`. If `browser-racer` or `Leaderboard`
-changes there, the next `./publish.sh` starts with an empty one.
+On your own computer, the same tables are in the file `data/scores.db`.
+
+The tables belong to the names in `wrangler.jsonc`. If `browser-racer` or `Leaderboard`
+changes there, the next `./publish.sh` starts with empty ones.
 
 Another address for the page, such as a domain of your own, has to be added to `PAGES` in
 `wrangler.jsonc` and as `homepage` in `package.json`.
@@ -116,14 +123,16 @@ the page.
 
 - **Times cannot be claimed.** The page sends the keys that were pressed, and the
   leaderboard drives the run again with the same compiled physics. The time it gets is the
-  one that counts.
+  one that counts. A ghost only tells where the car was and not which keys were pressed, so
+  it cannot simply be handed in again under another name.
 - **Nothing a player types can run.** Names are only ever shown as text, and the page
   refuses every script that is not its own, or itch.io's in the build for there.
 - **The leaderboard only answers the game's own pages**, checks everything it is sent,
   takes no more than 52 kB at a time, and 100 requests or 20 runs a minute from one address.
 - **There are no secrets in here**, and nothing to log in to in the game.
-- **It keeps very little:** a nickname, a random id and the best time on each track.
-  Addresses are only counted in memory, for a minute. The game sets no cookies.
+- **It keeps very little:** a nickname, a random id and the best time on each track, and the
+  run of whoever is first there. Addresses are only counted in memory, for a minute. The game
+  sets no cookies.
 
 What it cannot do:
 
@@ -133,14 +142,16 @@ What it cannot do:
   them as described above.
 - On itch.io all games share one storage in the browser, so another game there could read
   a player's random id and race under that name.
-- The free plan answers 100,000 requests and reads 5 million rows a day, and a lap takes one
-  or two requests. If that is ever used up, the leaderboard cannot be reached for the rest
-  of that day. No time is lost, it never costs money, and the game goes on without it.
+- The free plan answers 100,000 requests and reads 5 million rows a day. A lap takes one or
+  two requests, and getting a ghost another. If that is ever used up, the leaderboard cannot be
+  reached for the rest of that day. No time is lost, it never costs money, and the game goes
+  on without it.
 
 ## Tracks
 
 Each file in `tracks/` is one track. All of them are in the menu, which gets a card for
-every file by itself. The files in `test/tracks/` are only for practice on your own computer.
+every file by itself. A leaderboard and a ghost also come by themselves, with the first lap
+that someone finishes. The files in `test/tracks/` are only for practice on your own computer.
 
 To add one:
 
@@ -224,17 +235,21 @@ lists them. The notes, drums and the loudness of each part are at the top of eac
 
 A changed track or changed physics keep the times on the leaderboards. As those may not be
 fair any more, `npm test` fails when a lap takes longer or shorter than before, and says what
-to do about it. Players who still have an old page open are asked to reload it.
+to do about it. The ghost stays as well. It still fits when only the handling has changed, but
+if you move the road, it goes on driving where that used to be until you start the board over.
+Players who still have an old page open are asked to reload it.
 
 ## How it fits together
 
 | Part | Where |
 |---|---|
 | Physics and track rules, no drawing | `src/sim.cpp` |
+| The ghost, and what is recorded of a run for it | `src/ghost.cpp`, `src/recording.h` |
 | Drawing, camera, themes | the rest of `src/`, with pictures in `art/` |
 | Page, keys and the race itself | `web/main.js` |
 | Menu, and which track has which song and look | `web/menu.js` |
 | Leaderboards on the page, best runs, the player's name | `web/board.js` |
+| The box for the ghost, and getting its run | `web/ghost.js` |
 | Car sounds, all generated | `web/audio.js` |
 | Songs, all generated | `web/music.js`, `web/music-coast.js`, `web/music-frost.js`, all made with `web/synth.js` |
 | Leaderboard rules and storage | `server/leaderboard.mjs`, `server/scores.mjs` |
@@ -242,7 +257,8 @@ to do about it. Players who still have an old page open are asked to reload it.
 | The game and leaderboard on your computer | `server/server.mjs` |
 | The two builds for the web | `pack.mjs` |
 
-All leaderboards are one SQLite table with one row per player and track. On your computer it
-is the file `data/scores.db`. On Cloudflare it belongs to a Durable Object, a tiny server
-with a disk of its own, which keeps it through restarts and updates. `npm test` runs the
-same checks on both, the second in Cloudflare's own engine once `npm ci` has fetched it.
+All leaderboards are one SQLite table with one row per player and track, and the ghosts are
+another with one row per track. On your computer both are in the file `data/scores.db`. On
+Cloudflare they belong to a Durable Object, a tiny server with a disk of its own, which keeps
+them through restarts and updates. `npm test` runs the same checks on both, the second in
+Cloudflare's own engine once `npm ci` has fetched it.

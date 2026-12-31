@@ -20,6 +20,19 @@ const BRANCH = 'branch 8\n150 0\n260 -8\n330 -20\n400 -26\n470 -20\n540 -8\n650 
 const step = (sim, ticks, input) => { for (let i = 0; i < ticks; i++) sim._sim_step(input); };
 const near = (a, b, within, what) => assert.ok(Math.abs(a - b) <= within, `${what}: ${a} vs ${b}`);
 
+// What is in the recording of the latest replay: see src/recording.h.
+function posesOf(sim) {
+  const data = new DataView(sim.HEAPU8.buffer, sim._sim_recording(), sim._sim_recording_bytes());
+  assert.equal(data.getUint32(0, true), 1, 'the format');
+  return Array.from({ length: (data.byteLength - 4) / 16 }, (_, i) => {
+    const at = 4 + i * 16;
+    return {
+      x: data.getInt32(at, true) / 1000, z: data.getInt32(at + 4, true) / 1000, heading: data.getUint16(at + 8, true) * 2 * Math.PI / 65536,
+      segment: data.getUint16(at + 10, true), side: data.getInt8(at + 12), turning: data.getInt8(at + 13) / 127, steer: data.getInt8(at + 14) / 127,
+    };
+  });
+}
+
 for (const { file, text } of tracks) {
   test(`${file} can be finished in a sensible time without leaving the road, whichever way`, async () => {
     const sim = await newSim(text), times = [];
@@ -47,6 +60,31 @@ for (const { file, text } of tracks) {
     assert.equal(boosted.offRoadTicks, 0);
     const gain = without.timeMs - boosted.timeMs;
     assert.ok(gain > 1500 && gain < 12_000, `${gain} ms quicker`);
+  });
+
+  test(`${file} is recorded as it was driven, from the countdown until the car has stopped`, async () => {
+    const sim = await newSim(text), { inputs, timeMs } = drive(sim, { drift: true, nitro: true });
+    assert.equal(sim.replay(inputs), timeMs);
+    const poses = posesOf(sim), last = poses.at(-1), drifts = new Set();
+    assert.equal(poses.length, Math.ceil((inputs.length + 3 * 120) / 6));
+    sim._sim_reset();
+    for (const [tick, input] of inputs.entries()) {
+      if (tick % 6 === 0) {
+        const { x, z, heading, segment, side, turning, steer } = poses[tick / 6];
+        assert.ok(Math.hypot(x - sim._sim_x(), z - sim._sim_z()) < 0.001, `tick ${tick}`);
+        near(Math.sin((heading - sim._sim_heading()) / 2), 0, 0.0001, `heading at tick ${tick}`);
+        assert.equal(segment, sim._sim_segment());
+        if (sim._sim_drifting()) assert.equal(side, sim._sim_drifting());
+        assert.ok(Math.abs(turning) <= 1 && Math.abs(steer) <= 1);
+        drifts.add(side);
+      }
+      sim._sim_step(input);
+    }
+    assert.deepEqual([...drifts].sort(), [-1, 0, 1]);
+    assert.deepEqual(last, poses.at(-2), 'it stands');
+    const finish = sim._sim_gate_count() - 1, heading = sim._sim_gate_heading(finish);
+    const beyond = (last.x - sim._sim_gate_x(finish)) * Math.cos(heading) + (last.z - sim._sim_gate_z(finish)) * Math.sin(heading);
+    assert.ok(beyond > 10 && beyond < 90, `${beyond} metres past the finish`);
   });
 
   test(`${file} gives the same result every time`, async () => {

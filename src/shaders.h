@@ -359,11 +359,12 @@ void main() {
     gl_FragColor = vec4(fragColor.rgb * fragColor.a * near * near, 1.0);
 })";
 
-// The finished car picture, with a dark line round its edge. Its shadow is the
+// The finished picture of a car, with a dark line round its edge. Its shadow is the
 // part that is only half there.
-inline const char* OUTLINE_FRAGMENT = R"(#version 100
+#define CAR_FRAGMENT R"(
 precision highp float;
 varying vec2 fragTexCoord;
+varying vec4 fragColor;
 uniform sampler2D texture0;
 uniform vec2 size;
 vec4 at(float x, float y) { return texture2D(texture0, fragTexCoord + vec2(x, y) / size); }
@@ -378,7 +379,13 @@ void main() {
     } else {
         discard;
     }
-})";
+#ifdef GHOST
+    // No colours, and one can see through it. What was red is light, and the windows stay dark.
+    float grey = max(max(gl_FragColor.r, gl_FragColor.g), gl_FragColor.b);
+    gl_FragColor = vec4(vec3(t.a > 0.5 ? grey + 0.1 : grey), gl_FragColor.a * 0.6 * fragColor.a);
+#endif
+})"
+inline const char *OUTLINE_FRAGMENT = "#version 100\n" CAR_FRAGMENT, *GHOST_FRAGMENT = "#version 100\n#define GHOST\n" CAR_FRAGMENT;
 
 // Blows the small screen up to the real one, and limits it to 4096 colours with
 // a dither pattern in between, as on the machines this imitates.

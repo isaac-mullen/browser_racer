@@ -1,6 +1,7 @@
 import { createSound } from './audio.js';
 import { openBoards } from './board.js';
 import createGame from './game.js';
+import { openGhosts } from './ghost.js';
 import { firstOf, openMenu, styled } from './menu.js';
 import { $, flash, formatGap, formatTime, params, setHidden, show, storage } from './page.js';
 
@@ -12,7 +13,7 @@ const KEYS = {
   KeyA: LEFT, KeyD: RIGHT, KeyW: THROTTLE, KeyS: BRAKE,
   Space: DRIFT, ShiftLeft: NITRO,
 };
-const COMMANDS = ['KeyR', 'KeyT', 'KeyN', 'KeyM', 'Enter', 'Escape', 'Backspace'];
+const COMMANDS = ['KeyR', 'KeyT', 'KeyN', 'KeyM', 'KeyG', 'Enter', 'Escape', 'Backspace'];
 const SCROLL = { ArrowUp: -1, ArrowDown: 1, KeyW: -1, KeyS: 1 };        // rows, on the end screen
 const BOARD_DELAY = 1200;   // ms after the finish until the leaderboard covers the screen
 const PICK_DELAY = 180;     // and after the latest choice in the menu until that track is loaded, which takes a moment
@@ -38,7 +39,7 @@ function onKey(event) {
   event.stopImmediatePropagation();
   sound.wake();
   const down = event.type === 'keydown';
-  if (event.target instanceof Element && event.target.matches('input:not([type=range])')) {
+  if (event.target instanceof Element && event.target.matches('input:not([type=range], [type=checkbox])')) {
     if ((event.key === 'Enter' || event.key === 'Escape') && !event.isComposing) event.target.blur();
     if (down) return;       // a key let go still counts: it may have been held since before
   }
@@ -134,6 +135,7 @@ async function start() {
   const dev = !!about.practice && params.has('dev');
   const tracks = styled(dev ? [...about.tracks, ...about.practice] : about.tracks), menu = openMenu(tracks, pick);
   const boards = dev ? null : openBoards(about.leaderboard, tracks, menu.showTime);
+  const ghosts = boards && about.leaderboard ? openGhosts(game, boards) : null;
   const practised = new Map(), bestOn = (track) => boards ? boards.best(track) : practised.get(track);      // { timeMs, splits }
   const { wear, nextTheme } = openWardrobe(game), loadTrack = game.cwrap('game_load', 'string', ['string']);
   if (dev) showTuning(game);
@@ -182,7 +184,7 @@ async function start() {
 
   const always = { KeyT: () => { load(); nextTheme(track); }, KeyM: sound.next, KeyN: () => { if (!$('board').hidden) boards.rename(); } };
   const step = (by) => () => pick(menu.beside(track, by));
-  const inMenu = { ...always, ArrowLeft: step(-1), KeyA: step(-1), ArrowRight: step(1), KeyD: step(1), Space: race, Enter: race, KeyR: race };
+  const inMenu = { ...always, ArrowLeft: step(-1), KeyA: step(-1), ArrowRight: step(1), KeyD: step(1), Space: race, Enter: race, KeyR: race, KeyG: () => ghosts?.toggle() };
   const inRace = { ...always, KeyR: race, Backspace: leave, Escape: leave, Enter: () => { if (game._game_finished()) leave(); } };
 
   function tick(now) {
@@ -240,7 +242,9 @@ async function start() {
     const driving = !!started && !finished;
     scroll = now >= boardFrom && boards ? boards.scroll : null;
     boards?.show(track, scroll ? 'full' : racing ? '' : 'small');
-    show('best', best && (driving || counting) ? `Best ${formatTime(best.timeMs)}` : '');
+    ghosts?.update(track, loaded, driving || counting);
+    const rivals = Object.entries({ Best: best?.timeMs, Ghost: ghosts?.time() }).filter(([, timeMs]) => timeMs);
+    show('best', driving || counting ? rivals.map(([name, timeMs]) => `${name} ${formatTime(timeMs)}`).join('\n') : '');
     const missed = driving && !!game._game_missed_gate();
     show('message', !racing ? (touch.matches ? 'You need a computer with a keyboard' : document.hasFocus() ? 'Press spacebar\nto start' : 'Click here\nto play')
       : finished ? 'Finish!\nPress R to go again'

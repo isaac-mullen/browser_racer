@@ -104,7 +104,7 @@ body { margin: 0; overflow: hidden; background: #000; user-select: none; }
 #hud.menu.stacked #message { bottom: calc(var(--edges) + var(--panels) + 6 * var(--px)); line-height: 1.5; white-space: normal; }
 @media (hover: none) and (pointer: coarse) {
   /* A phone has no keys to explain. */
-  #keys, #extras, #hud kbd { display: none; }
+  #keys, #extras, #rival, #hud kbd { display: none; }
   .stacked #board.small { left: 0; right: 0; margin: auto; }
 }
 #hud h2 {
@@ -146,7 +146,14 @@ kbd {
   color: var(--mark); font: inherit; text-transform: inherit; text-shadow: inherit;
 }
 #name:focus { background: var(--edge); }
-.small :is(#lap, #verdict, #again, #leave, #scroll, td:nth-child(3)) { display: none; }
+#rival { cursor: pointer; }
+#rival:has(:disabled) { color: var(--dim); cursor: auto; }
+#ghost {
+  appearance: none; flex: none; width: calc(10 * var(--px)); height: calc(10 * var(--px)); margin: 0 var(--px);
+  background: var(--edge); outline: var(--px) solid; cursor: inherit; image-rendering: pixelated;
+}
+#ghost:checked { background: var(--edge) url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" shape-rendering="crispEdges"><path fill="%23fe6" d="M1 4h1v1h1v1h1V5h1V4h1V3h1V2h2v2H8v1H7v1H6v1H5v1H4v1H3V8H2V7H1z"/></svg>'); }
+.small :is(#lap, #verdict, #again, #leave, #scroll, td:nth-child(3)), .full #rival { display: none; }
 .small #list { --side: calc(4 * var(--px)); flex: 1; margin: 0 calc(-1 * var(--side)); }
 .small label { margin-top: calc(6 * var(--px)); }
 
@@ -178,7 +185,7 @@ kbd {
 
 #flash { bottom: calc(48 * var(--px)); left: 50%; transform: translateX(-50%); }
 /* No room side by side while driving, as in half a screen. */
-.narrow #best { top: calc(50 * var(--px)); }
+.narrow #best { top: calc(50 * var(--px)); white-space: normal; }
 #kmh.yellow { color: #fe8; }
 #kmh.blue { color: #6cf; }
 #kmh.purple { color: #c8f; }
