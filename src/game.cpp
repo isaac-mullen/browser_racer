@@ -25,7 +25,7 @@ static Car blend(const Car& a, const Car& b, double t) {
 
 EXPORT void game_init(int width, int height) {
     SetTraceLogLevel(LOG_ERROR);
-    InitWindow(width, height, "race");
+    InitWindow(width, height, "Browser Racer");     // this is also what the browser's tab says
     sceneInit();
     game.theme = &THEMES[0];
     sceneRecolour();
